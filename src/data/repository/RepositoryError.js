@@ -35,6 +35,9 @@ export const SEVERITY_BY_CODE = Object.freeze({
   // declares for CONFLICT, so the two tables agree on this code instead of
   // diverging as they already do on CONSTRAINT_VIOLATION (declared, not fixed).
   CONFLICT: 'warning',
+  // S2a: a registration that did not go through. It carries its outcomes
+  // (`esiti`, `registrate`); the card shows them, so no banner is raised.
+  REGISTRAZIONE: 'warning',
   NOT_FOUND: 'warning',
   UNAUTHORIZED: 'error',
   FORBIDDEN: 'warning',

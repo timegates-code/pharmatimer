@@ -35,6 +35,8 @@ import { DomainError } from '../domain/errors.js';
 import { OUTBOX_OPS } from '../domain/outboxSplitter.js';
 // SENTINEL_QTIRANTE_IMPORT_APPLYHELPER
 import { raccogliCoda } from './coda.js';
+// SENTINEL_S2A_IMPORT_APPLYHELPER
+import { ESITI, chiaveEsito, bersaglioDi } from '../domain/esitoRegistrazione.js';
 
 /**
  * @typedef {object} CommitArgs
@@ -62,6 +64,12 @@ import { raccogliCoda } from './coda.js';
  *           ignore it, so the verb only matters on the guarded path.
  *           Checked at the touch boundary: SENTINEL_S6261_L1_OP_GUARD.
  *           SENTINEL_S2B_OP_EXPLICIT
+ * @property {object|null} [esiti]
+ *           S2a: the manager of the outcomes (state/esiti.js). Absent in the
+ *           tests that predate S2a: then no outcome is shown, as before.
+ * @property {string|null} [chiaveGesto]
+ *           S2a: the entry key of the dose the person tapped. Its card shows
+ *           "Registrazione in corso…" while the request is on its way.
  */
 
 /**
@@ -71,6 +79,7 @@ import { raccogliCoda } from './coda.js';
 export async function commitApplyResult({
   dispatch, getState, repo, domainCall,
   pushPresoKey = null, popPresoKey = false, op = null,
+  esiti = null, chiaveGesto = null,
 }) {
   // Guard: the two stack operations are mutually exclusive.
   if (pushPresoKey && popPresoKey) {
@@ -161,12 +170,45 @@ export async function commitApplyResult({
     dispatch({ type: 'POP_PRESO_STACK' });
   }
 
+  // SENTINEL_S2A_IN_CORSO
+  // S2a: while the request is on its way the tapped card says so. The
+  // record is stored too: an app closed now finds it at the opening and
+  // treats it as a request that left (rule 4.1 B of 2026-12-20).
+  const scriveEsiti = Boolean(esiti) && typeof chiaveGesto === 'string';
+  if (scriveEsiti) {
+    const riga =
+      (result.logWrites || []).find((l) => l && chiaveEsito(l) === chiaveGesto) ?? null;
+    if (riga) {
+      const presa = op === 'presa' && riga.stato === 'presa';
+      esiti.segnaInVolo(chiaveGesto);
+      esiti.imposta([{
+        chiave: chiaveGesto,
+        farmaco_id: riga.farmaco_id,
+        data: riga.data,
+        dose_numero: riga.dose_numero,
+        esito: ESITI.IN_CORSO,
+        causa: null,
+        op,
+        presa,
+        ora_tocco: presa ? (riga.ora_effettiva ?? null) : new Date().toISOString(),
+        inviata_ms: Date.now(),
+        bersaglio: bersaglioDi(op, riga),
+        ultima_risposta_ms: null,
+        tailscale: false,
+        stato_mini: null,
+        ora_mini: null,
+        quando_ms: Date.now(),
+      }]);
+    }
+  }
+
   // 3. Persist atomically.
   try {
     if (result.logWrites && result.logWrites.length > 0) {
       await repo.upsertLogsBatch(result.logWrites, op);
     }
   } catch (err) {
+    if (scriveEsiti) esiti.fineVolo(chiaveGesto);
     // Rollback composed from existing actions.
     dispatch({ type: 'SET_PLAN', payload: snapshotPlan });
 
@@ -186,6 +228,19 @@ export async function commitApplyResult({
       if (pushPresoKey) dispatch({ type: 'POP_PRESO_STACK' });
     }
 
+    // SENTINEL_S2A_ESITI_SULLE_CARD
+    // S2a: a registration that did not go through is shown on its cards,
+    // dose by dose, and raises no banner. The plan went back to the snapshot
+    // above; the caller rebuilds it from the Mini (`ricostruisci`), so a dose
+    // registered before the failure shows the Mini's state again.
+    if (err?.code === 'REGISTRAZIONE' && scriveEsiti) {
+      esiti.rimuovi(Array.isArray(err.registrate) ? err.registrate : []);
+      esiti.imposta(Array.isArray(err.esiti) ? err.esiti : []);
+      await raccogliCoda({ dispatch, repo });
+      return { ok: false, code: 'REGISTRAZIONE', ricostruisci: true };
+    }
+    if (scriveEsiti) esiti.rimuovi([chiaveGesto]);
+
     dispatch({
       type: 'SET_ERROR',
       payload: {
@@ -196,6 +251,12 @@ export async function commitApplyResult({
       },
     });
     return { ok: false };
+  }
+
+  // S2a: registered. No outcome stays on the doses of the gesture.
+  if (scriveEsiti) {
+    esiti.fineVolo(chiaveGesto);
+    esiti.rimuovi((result.logWrites || []).filter(Boolean).map((l) => chiaveEsito(l)));
   }
 
   // SENTINEL_QTIRANTE_RACCOLTA_WRITEPATH

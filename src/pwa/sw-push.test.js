@@ -333,6 +333,63 @@ describe("il taccuino all'arrivo (decisione 31)", () => {
 // a last line that does not compose never costs the notification, which
 // leaves without it, and a dose stays a dose. The other notifications carry
 // the line in the tests above, each with its own text.
+// SENTINEL_S2A_WORKER_ESITI_SUITE
+// S2a, scelta 7 A e punto 1 A del 20/12: una dose con un esito aperto di una
+// presa non mostra un promemoria ne "gia registrata". La copia sta in UNA
+// chiave di impostazioni_app, che lo schema vero di db.js porta dalla v1.
+const ESITI_COPIA = "esiti_registrazione";
+const DA_VERIFICARE =
+  "Dose delle 08:00: presa segnata alle 07:55, registrazione da verificare. Apri l'app per controllarla.";
+
+async function conCopiaEsiti(voci, prova) {
+  await db.impostazioni_app.put({ chiave: ESITI_COPIA, valore: voci });
+  try {
+    await prova();
+  } finally {
+    await db.impostazioni_app.delete(ESITI_COPIA);
+  }
+}
+
+describe("S2a: le dosi con un esito aperto di una presa", () => {
+  const VOCE = { farmaco_id: 7, data: "2026-10-02", dose_numero: 1, ora_tocco: "2026-10-02T07:55:00" };
+
+  it("il corpo dice presa segnata e registrazione da verificare, e la notifica parte", async () => {
+    // SENTINEL_S2A_PIN_WORKER_DA_VERIFICARE
+    await conCopiaEsiti([VOCE], async () => {
+      const w = avviaWorker();
+      await w.push(pushDose());
+      expect(w.notifiche).toHaveLength(1);
+      expect(w.notifiche[0].opzioni.body).toBe(DA_VERIFICARE + "\n" + RIGA_INVIO);
+    });
+  });
+
+  it("vince sul taccuino, che per una presa rimasta direbbe gia registrata", async () => {
+    await registra({ stato: "presa", ora_effettiva: "2026-10-02T07:55:00" });
+    await conCopiaEsiti([VOCE], async () => {
+      const w = avviaWorker();
+      await w.push(pushDose());
+      expect(w.notifiche[0].opzioni.body).toBe(DA_VERIFICARE + "\n" + RIGA_INVIO);
+    });
+  });
+
+  it("la voce di un'altra dose non conta: resta il testo pubblicato", async () => {
+    await conCopiaEsiti([{ ...VOCE, dose_numero: 2 }], async () => {
+      const w = avviaWorker();
+      await w.push(pushDose());
+      expect(w.notifiche[0].opzioni.body).toBe(CORPO + "\n" + RIGA_INVIO);
+    });
+  });
+
+  it("il worker non scrive la copia", async () => {
+    await conCopiaEsiti([VOCE], async () => {
+      const w = avviaWorker();
+      await w.push(pushDose());
+      const riga = await db.impostazioni_app.get(ESITI_COPIA);
+      expect(riga.valore).toEqual([VOCE]);
+    });
+  });
+});
+
 describe("l'ultima riga di ogni notifica (decisione 8)", () => {
   it("un push di dose porta l'istante che il server ci ha messo, nell'ora del telefono (D1)", async () => {
     const w = avviaWorker();

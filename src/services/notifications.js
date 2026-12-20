@@ -33,6 +33,7 @@
 // (Q-CP2.3 + AMB-9.H). entryKey convenzione: dose-{farmaco_id}-{dose_numero}-{dateStr}.
 
 import { istanteDose, testoDose, rigaInvio } from '../domain/promemoria.js';
+import { presaAperta } from '../domain/esitoRegistrazione.js';
 import {
   selectToday,
   selectEntriesForEffectiveDay,
@@ -220,6 +221,12 @@ export function rescheduleAllNotifications(state, services) {
   const entries = selectEntriesForEffectiveDay(state, today);
   for (const entry of entries) {
     if (entry.stato !== 'prevista' && entry.stato !== 'ricalcolata') continue;
+    // SENTINEL_S2A_NIENTE_TIMER_PRESA_APERTA
+    // S2a, choice 7 A of 2026-12-20: a dose with an open outcome of a presa
+    // gets no page timer. The person declared the intake, and a reminder
+    // would invite a second one (M1). The Mini reminds by itself, as the
+    // design of 2026-11-12 wants.
+    if (presaAperta(state.esiti?.[entry.key])) continue;
     // §6.138 (Sessione 9-B parte 4/4 hotfix): entry shape canonico
     // espone farmaco_id sotto entry.orario, non flat su entry.
     const farmaco = selectFarmacoById(state, entry.orario?.farmaco_id);

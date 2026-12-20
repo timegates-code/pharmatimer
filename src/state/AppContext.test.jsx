@@ -49,11 +49,16 @@ const { repoMock } = vi.hoisted(() => {
       setProfiloAttivo: mk(undefined),
       setProfiloAttivoConCleanup: mk(undefined),
       setSetting: mk(undefined),
-      // SENTINEL_QOCT_MOCK_DRAIN
-      // CS-4.26: il thunk di drenaggio chiama repo.drainOutbox(). Senza
-      // questa voce il ramo catch del thunk diventerebbe il percorso
-      // normale, e i pin sui trigger passerebbero per il motivo sbagliato.
+      // SENTINEL_S2A_MOCK_RILETTURA
+      // S2a: i trigger rileggono e non drenano piu. `drainOutbox` resta
+      // nella sagoma APPOSTA: i pin qui sotto pretendono che nessuno lo
+      // chiami, e senza la voce quella assenza non sarebbe una misura.
       drainOutbox: mk(0),
+      rileggiEsiti: mk({ esiti: [], registrate: [], risposto: false }),
+      elencaRimaste: mk([]),
+      leggiEsiti: vi.fn().mockReturnValue({}),
+      salvaEsiti: mk(undefined),
+      ascoltaEsiti: vi.fn().mockReturnValue(() => {}),
     },
   };
 });
@@ -333,19 +338,29 @@ describe('AppProvider — CP4 wiring (Sessione 9-B parte 2/2 §6.126)', () => {
 });
 
 // ============================================================
-// SENTINEL_QOCT_PIN_TRIGGER_BLOCCO
-// Trigger di drenaggio (CS-4.26, Spec 14.2 punti 2, 3 e 4).
+// SENTINEL_S2A_PIN_TRIGGER_BLOCCO
+// I trigger di S2a: RILEGGONO, non mandano (decisione 1 del 12/11).
 // ============================================================
-// Senza questi pin i tre trigger a evento sono rimovibili senza che nulla
-// diventi rosso, e sono lunico meccanismo che porta fuori dal telefono una
-// presa registrata offline: M2 per omissione di guardia.
+// Prima di S2a questi tre trigger drenavano la coda. Ora chiedono solo una
+// rilettura: col latch acceso (lo SEED qui sotto) la rilettura ricostruisce
+// il piano dal Mini, ed e quella lettura lo osservabile. Lo stesso pin
+// pretende che NIENTE parta: ne un drain ne una scrittura.
 //
 // Tutte le prove montano sulla via SEED, quindi `actions.init()` non gira
-// e il contatore del throttle parte da zero a ogni montaggio: una passata
-// per prova, senza interferenze fra trigger.
+// e il contatore del throttle parte da zero a ogni montaggio: una
+// rilettura per prova, senza interferenze fra trigger.
 
-describe('AppProvider -- trigger di drenaggio (CS-4.26)', () => {
-  const SEED = { status: 'ready', profiloAttivo: { id: 7, nome_profilo: 'Test' } };
+describe('AppProvider -- i trigger rileggono e non mandano (S2a)', () => {
+  // `lastBuiltForDay` = oggi: il cambio di giorno non ricostruisce il piano
+  // per conto suo, e la sola lettura osservata e quella della rilettura.
+  const d = new Date();
+  const oggi = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const SEED = {
+    status: 'ready',
+    profiloAttivo: { id: 7, nome_profilo: 'Test' },
+    senzaCollegamento: true,
+    lastBuiltForDay: oggi,
+  };
   let spiaInterval = null;
 
   beforeEach(() => {
@@ -364,8 +379,8 @@ describe('AppProvider -- trigger di drenaggio (CS-4.26)', () => {
     }
   });
 
-  it('trigger 3: levento online DEDICATO chiede una passata', async () => {
-    // SENTINEL_QOCT_PIN_TRIGGER_ONLINE
+  it('trigger online DEDICATO: chiede una rilettura, e niente parte', async () => {
+    // SENTINEL_S2A_PIN_TRIGGER_ONLINE
     render(
       <AppProvider initialStateProp={SEED}>
         <div data-testid="child">child</div>
@@ -376,11 +391,13 @@ describe('AppProvider -- trigger di drenaggio (CS-4.26)', () => {
       window.dispatchEvent(new Event('online'));
     });
 
-    expect(repoMock.drainOutbox).toHaveBeenCalledTimes(1);
+    expect(repoMock.getLogByRange).toHaveBeenCalledTimes(1);
+    expect(repoMock.drainOutbox).not.toHaveBeenCalled();
+    expect(repoMock.upsertLogsBatch).not.toHaveBeenCalled();
   });
 
-  it('trigger 2: visibilitychange chiede una passata', async () => {
-    // SENTINEL_QOCT_PIN_TRIGGER_PRIMOPIANO
+  it('visibilitychange: chiede una rilettura, e niente parte', async () => {
+    // SENTINEL_S2A_PIN_TRIGGER_PRIMOPIANO
     render(
       <AppProvider initialStateProp={SEED}>
         <div data-testid="child">child</div>
@@ -391,11 +408,13 @@ describe('AppProvider -- trigger di drenaggio (CS-4.26)', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
 
-    expect(repoMock.drainOutbox).toHaveBeenCalledTimes(1);
+    expect(repoMock.getLogByRange).toHaveBeenCalledTimes(1);
+    expect(repoMock.drainOutbox).not.toHaveBeenCalled();
+    expect(repoMock.upsertLogsBatch).not.toHaveBeenCalled();
   });
 
-  it('trigger 4: il tick chiede una passata, senza toccare alcun timer', async () => {
-    // SENTINEL_QOCT_PIN_TRIGGER_TICK
+  it('il tick: chiede una rilettura senza toccare alcun timer, e niente parte', async () => {
+    // SENTINEL_S2A_PIN_TRIGGER_TICK
     // `setInterval` e spiato e lo handler invocato a mano: il tick e
     // pinnato davvero, ma senza fake timer e quindi senza il rischio di
     // hang che il commento in testa a questo file documenta.
@@ -414,14 +433,15 @@ describe('AppProvider -- trigger di drenaggio (CS-4.26)', () => {
       chiamata[0]();
     });
 
-    expect(repoMock.drainOutbox).toHaveBeenCalledTimes(1);
+    expect(repoMock.getLogByRange).toHaveBeenCalledTimes(1);
+    expect(repoMock.drainOutbox).not.toHaveBeenCalled();
+    expect(repoMock.upsertLogsBatch).not.toHaveBeenCalled();
   });
 
   it('il listener online viene RIMOSSO allo smontaggio', async () => {
     // SENTINEL_QOCT_PIN_CLEANUP_ONLINE
     // Un listener registrato e mai rimosso si accumula a ogni rimontaggio:
-    // N passate per un solo evento, e il budget `attempts` bruciato N
-    // volte piu in fretta.
+    // N riletture per un solo evento.
     const { unmount } = render(
       <AppProvider initialStateProp={SEED}>
         <div data-testid="child">child</div>
@@ -434,7 +454,7 @@ describe('AppProvider -- trigger di drenaggio (CS-4.26)', () => {
       window.dispatchEvent(new Event('online'));
     });
 
-    expect(repoMock.drainOutbox).not.toHaveBeenCalled();
+    expect(repoMock.getLogByRange).not.toHaveBeenCalled();
   });
 });
 

@@ -172,11 +172,12 @@ export function AppProvider({ children, initialStateProp }) {
         // cancel-then-rebuild) guarantees no leaks.
         maybeReschedule(stateRef.current);
       }
-      // SENTINEL_QOCT_TICK_DRAIN
-      // Spec 14.2.4 -- trigger 4. Throttled inside the thunk, so a tick
-      // every 60s cannot hammer the queue. Placed AFTER the ready guard:
-      // a successful drain calls rebuildPlan, which needs a built plan.
-      actions.drainOutbox();
+      // SENTINEL_S2A_TICK_RILETTURA
+      // S2a: the tick no longer drains a queue -- nothing is sent later by
+      // itself (decision 1 of 2026-11-12). It only rereads the open
+      // outcomes, throttled inside the thunk. AFTER the ready guard: a
+      // reread may rebuild the plan, which needs a built one.
+      actions.rileggiEsiti();
     };
     const onForegroundEvent = () => {
       setTickMs(Date.now());
@@ -186,10 +187,10 @@ export function AppProvider({ children, initialStateProp }) {
         actions.rebuildPlan();
       }
       maybeReschedule(stateRef.current);
-      // SENTINEL_QOCT_FOREGROUND_DRAIN
-      // Spec 14.2.2 -- trigger 2, on the existing visibilitychange/focus
-      // handler.
-      actions.drainOutbox();
+      // SENTINEL_S2A_FOREGROUND_RILETTURA
+      // S2a: back in the foreground the open outcomes are reread, nothing
+      // is sent.
+      actions.rileggiEsiti();
       // Client of the reminder channel, step 2: the renewal at every return
       // to the foreground. visibilitychange also fires when the page goes
       // hidden, and there is nothing to renew then. focus and
@@ -204,14 +205,13 @@ export function AppProvider({ children, initialStateProp }) {
       }
     };
     // SENTINEL_QOCT_ONLINE_LISTENER
-    // Spec 14.2.3 -- trigger 3. A DEDICATED handler, NOT a reuse of
-    // onForegroundEvent: connectivity is not foreground, and reusing it
-    // would reschedule every notification on every network flap. The
-    // event is only a HINT (Spec 14.2.3) -- the proof is the delivery
-    // itself -- so it does nothing but ask for a pass. No `offline`
-    // listener and no persistent stop: deviation s.6.271.
+    // A DEDICATED handler, NOT a reuse of onForegroundEvent: connectivity is
+    // not foreground, and reusing it would reschedule every notification on
+    // every network flap. The event is only a HINT -- the proof is the
+    // answer of the Mini -- so since S2a it does nothing but ask for a
+    // reread; nothing is sent. No `offline` listener: deviation s.6.271.
     const onOnline = () => {
-      actions.drainOutbox();
+      actions.rileggiEsiti();
     };
     const id = setInterval(tick, TICK_INTERVAL_MS);
     document.addEventListener('visibilitychange', onForegroundEvent);
@@ -250,6 +250,9 @@ export function AppProvider({ children, initialStateProp }) {
     state.farmaci,
     state.profiloAttivo,
     state.impostazioni?.notifiche_attive,
+    // S2a, choice 7 A: a dose with an open outcome of a presa gets no page
+    // timer, so the timers are re-armed when the outcomes change.
+    state.esiti,
     services,
     actions,
   ]);

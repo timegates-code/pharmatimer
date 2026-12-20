@@ -695,6 +695,13 @@ export class LocalRepository {
     return this._wrap(() => db.outbox.where("stato").equals(stato).sortBy("id"));
   }
 
+  async outboxGet(id) {
+    // SENTINEL_S2A_OUTBOX_GET
+    // One element by id, or null: the "Invia adesso" and "Elimina" of S2a
+    // act on the element the person tapped, never on a queue head.
+    return this._wrap(async () => (await db.outbox.get(id)) || null);
+  }
+
   async outboxProtectedKeys() {
     // SENTINEL_PAR_22_198_SEPTVICIES_OUTBOX_PROTECTEDKEYS
     // Set of `${farmaco_id}|${data}|${dose_numero}` for every log row
@@ -719,15 +726,46 @@ export class LocalRepository {
     );
   }
 
-  // SENTINEL_QOCT_LOCAL_DRAIN
-  // Q-QSEPT-6=A. The factory returns EITHER SyncRepository or this class,
-  // and the trigger thunk calls drainOutbox() without knowing which. A
-  // capability check in the thunk would be fail-silent: the day the
-  // guardian renamed the method, delivery would become a mute no-op on the
-  // API path. Keeping the surface identical makes that impossible.
-  // Nothing is ever enqueued on the local-only path, so returning 0 is the
-  // truth here, not a stub.
-  async drainOutbox() {
-    return 0;
+  // SENTINEL_S2A_LOCAL_SURFACE
+  // S2a. The factory returns EITHER SyncRepository or this class, and the
+  // state layer calls these without knowing which (the precedent of
+  // Q-QSEPT-6=A): the surface stays identical instead of being probed for.
+  // With no Mini there is nothing to reread, no last answer, no request
+  // left open, and nothing is ever enqueued: these values are the truth of
+  // the local-only path, not stubs.
+  async rileggiEsiti() {
+    return { esiti: [], registrate: [], risposto: false };
+  }
+
+  richiestaAperta() {
+    return false;
+  }
+
+  ascoltaEsiti() {
+    return () => {};
+  }
+
+  getUltimaRisposta() {
+    return null;
+  }
+
+  leggiEsiti() {
+    return {};
+  }
+
+  async salvaEsiti() {
+    return undefined;
+  }
+
+  async elencaRimaste() {
+    return [];
+  }
+
+  async inviaRimasta() {
+    return { esito: "assente" };
+  }
+
+  async eliminaRimasta() {
+    return null;
   }
 }

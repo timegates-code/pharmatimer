@@ -417,9 +417,12 @@ Il perno e la **catena repository**, in `src/data/repository/`:
   (CS-3, Spec 14.4). Le tre letture server-backed rinfrescano lo specchio
   locale; su `DB_UNAVAILABLE` cadono sullo specchio SENZA alzare la
   freschezza, perche la staleness e parte del dato; ogni altro codice
-  PROPAGA. Tiene il latch `_unreachable` e la via di SCRITTURA offline
-  (`upsertLogsBatch`: taccuino-prima anche online, tocco indivisibile,
-  consegna FIFO). Composizione e NON ereditarieta: `getAllOrari` e
+  PROPAGA. Tiene il latch `_unreachable` e, da S2a, la registrazione IN
+  LINEA (`upsertLogsBatch`: niente in coda e niente mandato dopo da solo,
+  attesa W, rilettura della dose e sonda esterna dopo un fallimento, esito
+  per dose classificato in `src/domain/esitoRegistrazione.js`). La coda
+  vecchia porta solo gli elementi rimasti, che partono su tocco
+  (`inviaRimasta`). Composizione e NON ereditarieta: `getAllOrari` e
   `getLogByRange` di ApiRepository fanno fan-out su `this.getFarmaci()`, e
   un override ereditato raddoppierebbe la scrittura sullo specchio.
 - `index.js` -- factory a istanza unica, valutata UNA VOLTA SOLA, nessun
@@ -497,7 +500,8 @@ Dice dove mettere il PROSSIMO file; cio che non la rispetta si dichiara qui.
   e vitest legge solo `src/`.
 - Eccezione dichiarata, decisione 31 A del 2026-10-01: lo stesso worker legge
   IndexedDB fuori da `src/data/`, in sola lettura: la riga del taccuino della
-  dose che sta per mostrare. Non crea, non aggiorna e non scrive il database;
-  lo schema che legge lo tiene il suo test contro `db.js`.
+  dose che sta per mostrare e, da S2a (punto 1 A del 2026-12-20), la chiave
+  `esiti_registrazione` di `impostazioni_app`. Non crea, non aggiorna e non
+  scrive il database; lo schema che legge lo tiene il suo test contro `db.js`.
 - `backend/db/migrations/` e append-only: un file per migrazione, mai riscritto.
 - Una cartella che resta senza file si rimuove nello stesso commit che la svuota.

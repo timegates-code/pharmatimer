@@ -256,6 +256,28 @@ describe('rescheduleAllNotifications — CP4 fix §6.127 + §6.128', () => {
     expect(callArgs[0].dateStr).toBe('2026-04-27');
   });
 
+  it('S2a scelta 7 A: una dose con un esito aperto di una presa non arma il timer; le altre si', () => {
+    // SENTINEL_S2A_PIN_NIENTE_TIMER
+    const state = {
+      ...makeMockState({
+        today: '2026-04-27',
+        plan: [
+          { key: '2026-04-27-1-1', dateStr: '2026-04-27', stato: 'prevista', orario: { farmaco_id: 1, dose_numero: 1 }, ora_prevista: '12:00' },
+          { key: '2026-04-27-1-2', dateStr: '2026-04-27', stato: 'prevista', orario: { farmaco_id: 1, dose_numero: 2 }, ora_prevista: '18:00' },
+        ],
+        farmaci: [{ id: 1, nome: 'Test1', relazione_pasto: 'durante' }],
+      }),
+      esiti: {
+        '2026-04-27-1-1': { chiave: '2026-04-27-1-1', esito: 'da_verificare', presa: true },
+        '2026-04-27-1-2': { chiave: '2026-04-27-1-2', esito: 'non_registrata', presa: false },
+      },
+    };
+    const service = makeServiceMock();
+    rescheduleAllNotifications(state, service);
+    expect(service.showDoseNotification).toHaveBeenCalledTimes(1);
+    expect(service.showDoseNotification.mock.calls[0][0].key).toBe('2026-04-27-1-2');
+  });
+
   it('§6.128: legge state.farmaci come array (non come dict)', () => {
     const state = makeMockState({
       today: '2026-04-27',

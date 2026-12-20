@@ -33,6 +33,7 @@
 
 import { resolveNow } from '../utils/now.js';
 import { TOLLERANZA_MIN } from '../domain/constants.js';
+import { bloccaCard } from '../domain/esitoRegistrazione.js';
 import {
   groupEntriesByDayAndMomento,
   formatDateLabel,
@@ -265,8 +266,12 @@ export function selectCountersForDay(state, dateStr, now = new Date()) {
   const saltate = dayEntries.filter(e => e.stato === 'saltata').length;
   const sospese = dayEntries.filter(e => e.stato === 'sospesa').length;
 
+  // S2a: a dose whose registration is in flight, to verify, or (for a presa)
+  // not registered, is NOT "da prendere" (decision 1 and choice 3 of
+  // 2026-12-20): it counts neither as late nor as left nor as next.
   const pending = dayEntries.filter(
-    e => e.stato === 'prevista' || e.stato === 'ricalcolata'
+    e => (e.stato === 'prevista' || e.stato === 'ricalcolata') &&
+      !bloccaCard(state.esiti?.[e.key])
   );
 
   // Default (non-today) behaviour: no temporal classification.

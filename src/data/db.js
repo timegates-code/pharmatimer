@@ -239,7 +239,11 @@ export const SETTINGS_KEYS = {
   SEED_LOADED: "seed_loaded",      // boolean: first-run seed already executed
   SCHEMA_VERSION: "schema_version",// future-proofing for data migrations
   NOTIFICHE_ATTIVE: "notifiche_attive", // 0/1: master switch for Wave B notifications (§6.129)
-  ONBOARDING_COMPLETED: "onboarding_completed" // 0/1: gates OnboardingModal mount (§6.165, CP2 v3.0.0 Step 1)
+  ONBOARDING_COMPLETED: "onboarding_completed", // 0/1: gates OnboardingModal mount (§6.165, CP2 v3.0.0 Step 1)
+  // S2a, point 1 A of 2026-12-20: the push worker's copy of the doses with an
+  // open outcome of a presa (src/data/repository/esitiStore.js). Read by
+  // public/sw-push.js, read-only, like the ledger row.
+  ESITI_REGISTRAZIONE: "esiti_registrazione"
 };
 
 // BUG-m fix (s.6.251, par.22.193): localStorage mirror of the

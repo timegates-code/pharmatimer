@@ -36,3 +36,4 @@ Decisioni che spettano a Roberto	32	DECISA il 2026-10-01, lettera A	-	Testo del 
 Decisioni che spettano a Roberto	33	DECISA il 2026-10-01, lettera B, 5 minuti	-	Soglia del battito vecchio
 Decisioni che spettano a Roberto	34	DECISA il 2026-10-01, lettera A	-	Ordine dentro il tocco del toggle
 Decisioni che spettano a Roberto	35	DECISA il 2026-10-01, lettera A, con una condizione	-	Sede della pubblicazione
+Impegni ereditati ancora vivi	-	CHIUSA il 2026-12-20 da S2a (scelta 8 A): nessuna registrazione nuova passa piu per la coda e niente parte da solo; le registrazioni rimaste della versione prima restano elencate in Oggi e partono solo su tocco, dopo una rilettura della dose	-	durabilita-outbox -- M2

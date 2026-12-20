@@ -491,18 +491,37 @@ describe("LocalRepository.outbox -- cursore e contatore (CS-4.24)", () => {
     expect(riga.stato).toBe("pending");
   });
 
-  it("drainOutbox e un no-op che torna 0 e non tocca la coda (Q-QSEPT-6=A)", async () => {
-    // SENTINEL_QOCT_PIN_LOCAL_NOOP
-    // La fabbrica restituisce O il guardiano O questa classe, e il thunk
-    // chiama drainOutbox() senza sapere quale ha in mano. Un controllo di
-    // capacita nel thunk sarebbe fail-silent: il giorno in cui il
-    // guardiano rinominasse il metodo, la consegna diventerebbe un no-op
-    // muto sulla via API.
+  it("S2a: outboxGet restituisce lo elemento per id, o null", async () => {
+    // SENTINEL_S2A_PIN_OUTBOX_GET
     const ids = await repo.outboxEnqueue([
       makeElement("presa", "uuid-t3", [logRow(1, "2026-07-24", 3)]),
     ]);
+    const el = await repo.outboxGet(ids[0]);
+    expect(el.client_op_id).toBe("uuid-t3");
+    expect(await repo.outboxGet(ids[0] + 999)).toBeNull();
+  });
 
-    await expect(repo.drainOutbox()).resolves.toBe(0);
+  it("S2a: la superficie locale dice il vero della via senza Mini e non tocca la coda", async () => {
+    // SENTINEL_S2A_PIN_LOCAL_SURFACE
+    // La fabbrica restituisce O il guardiano O questa classe, e lo stato
+    // chiama questi metodi senza sapere quale ha in mano.
+    const ids = await repo.outboxEnqueue([
+      makeElement("presa", "uuid-t4", [logRow(1, "2026-07-24", 3)]),
+    ]);
+
+    await expect(repo.rileggiEsiti([{ chiave: "x" }])).resolves.toEqual({
+      esiti: [],
+      registrate: [],
+      risposto: false,
+    });
+    expect(repo.richiestaAperta("x")).toBe(false);
+    expect(typeof repo.ascoltaEsiti(() => {})).toBe("function");
+    expect(repo.getUltimaRisposta()).toBeNull();
+    expect(repo.leggiEsiti()).toEqual({});
+    await expect(repo.salvaEsiti({})).resolves.toBeUndefined();
+    await expect(repo.elencaRimaste()).resolves.toEqual([]);
+    await expect(repo.inviaRimasta(ids[0])).resolves.toEqual({ esito: "assente" });
+    await expect(repo.eliminaRimasta(ids[0])).resolves.toBeNull();
 
     const riga = await db.outbox.get(ids[0]);
     expect(riga.stato).toBe("pending");

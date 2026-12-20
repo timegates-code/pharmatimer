@@ -70,6 +70,10 @@
 //                      fase e la guardia che prova che la riparazione e
 //                      MIRATA: se qualcuno spingesse anche `parked`,
 //                      G3 arrossa. Prima era solo un discriminante.
+//
+// S2a. La coda non si consegna piu da sola: lo stesso trio passa dallo
+// "Invia adesso" di una rimasta (inviaRimasta), che riusa la consegna e la
+// Chiusura del giro di prima, dopo una rilettura della dose (qui aperta).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { SyncRepository } from "./SyncRepository.js";
@@ -83,6 +87,7 @@ function makeApi(overrides = {}) {
     getFarmaci: vi.fn().mockResolvedValue([]),
     getAllOrari: vi.fn().mockResolvedValue([]),
     getLogByRange: vi.fn().mockResolvedValue([]),
+    getLogByFarmacoData: vi.fn().mockResolvedValue([]),
     upsertLog: vi.fn().mockResolvedValue({}),
     upsertLogsBatch: vi.fn().mockResolvedValue([]),
     ...overrides,
@@ -115,18 +120,6 @@ function makeLocal(overrides = {}) {
   };
 }
 
-// COMPOSTA QUI e NON trascritta, e lo dichiaro (LC-99): della `LOGS`
-// originale ho letto la sola ultima riga. Una sola riga `presa`, che e la
-// forma minima capace di far scattare il discriminante di
-// `_avvisaSuConflitto` :512-514.
-const LOGS = [
-  { farmaco_id: 1, data: "2026-07-24", dose_numero: 1, stato: "presa" },
-];
-
-const LOGS_SALTA = [
-  { farmaco_id: 1, data: "2026-07-24", dose_numero: 1, stato: "saltata" },
-];
-
 // Sagoma TRASCRITTA da SyncRepository.test.js :345-367, a sua volta sagoma
 // di outboxSplitter.makeElement :192-207 (undici campi piu lo `id` Dexie).
 function elemento(id, patch = {}) {
@@ -154,7 +147,7 @@ function elemento(id, patch = {}) {
 }
 
 function unSoloElemento(el) {
-  return vi.fn().mockResolvedValueOnce(el).mockResolvedValue(null);
+  return vi.fn().mockResolvedValue(el);
 }
 
 describe("GUARDIA chiusura-giro-condizionata -- la Chiusura del giro dopo il drop", () => {
@@ -170,11 +163,11 @@ describe("GUARDIA chiusura-giro-condizionata -- la Chiusura del giro dopo il dro
     // significa niente (voce 112). Nessuna conclusione si trae in quel caso.
     const api = makeApi();
     const local = makeLocal({
-      outboxNextPending: unSoloElemento(elemento(71)),
+      outboxGet: unSoloElemento(elemento(71)),
     });
     const sync = new SyncRepository(api, local);
 
-    await sync.upsertLogsBatch(LOGS, "presa");
+    await sync.inviaRimasta(71);
 
     // Premessa della fase: la consegna e davvero riuscita.
     expect(local.outboxRemove).toHaveBeenCalledWith(71);
@@ -196,7 +189,7 @@ describe("GUARDIA chiusura-giro-condizionata -- la Chiusura del giro dopo il dro
       getFarmaco: vi
         .fn()
         .mockResolvedValue({ id: 1, nome: "Cardioaspirina" }),
-      outboxNextPending: unSoloElemento(elemento(72)),
+      outboxGet: unSoloElemento(elemento(72)),
       // Cattura dellORDINE, stessa forma di `avvisiAlDrop` in
       // SyncRepository.test.js :481: al momento del drop la rilettura NON
       // deve essere ancora avvenuta.
@@ -206,7 +199,7 @@ describe("GUARDIA chiusura-giro-condizionata -- la Chiusura del giro dopo il dro
     });
     const sync = new SyncRepository(api, local);
 
-    await sync.upsertLogsBatch(LOGS, "presa");
+    await sync.inviaRimasta(72);
 
     // Premesse della fase, dichiarate e verificate: il drop e AVVENUTO e
     // lo avviso e stato scritto. Senza queste il verde qui sotto sarebbe
@@ -240,13 +233,13 @@ describe("GUARDIA chiusura-giro-condizionata -- la Chiusura del giro dopo il dro
       getFarmaco: vi
         .fn()
         .mockResolvedValue({ id: 1, nome: "Cardioaspirina" }),
-      outboxNextPending: unSoloElemento(
+      outboxGet: unSoloElemento(
         elemento(73, { op: "salta", riga: { stato: "saltata" } })
       ),
     });
     const sync = new SyncRepository(api, local);
 
-    await sync.upsertLogsBatch(LOGS_SALTA, "salta");
+    await sync.inviaRimasta(73);
 
     expect(local.outboxPark).toHaveBeenCalledWith(73, "CONFLITTO_VERO");
     expect(local.outboxRemove).not.toHaveBeenCalled();

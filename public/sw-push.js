@@ -15,6 +15,10 @@
 //   the phone's own ledger (the taccuino) is read: if the dose is already
 //   closed there, the body says so (decision 31 A). The read is bounded in
 //   time, and any failure keeps the published text. Never suppressed.
+// - S2a (choice 7 A, point 1 A of 2026-12-20): the doses with an open
+//   outcome of a presa are read too, from one key of impostazioni_app. Such
+//   a dose shows "presa segnata ..., registrazione da verificare", never a
+//   reminder to take it and never "già registrata". Never suppressed.
 // - Every notification closes with the hour and the date of the sending, in
 //   the phone's local time (decision 8 of 2026-11-04): the instant the server
 //   put in the push (D1), or the hour the phone shows it when the push
@@ -177,6 +181,89 @@
     });
   }
 
+  // S2a, choice 7 A and point 1 A of 2026-12-20. The doses with an open
+  // outcome of a presa -- the person declared the intake, the Mini has not
+  // registered it, or nobody knows yet -- as the app copies them into one
+  // key of impostazioni_app (src/data/repository/esitiStore.js). Read only,
+  // never created, bounded in time, closed at once, like the ledger row.
+  // The entry for the dose, or null. Never rejects.
+  const IMPOSTAZIONI = "impostazioni_app";
+  const CHIAVE_ESITI = "esiti_registrazione";
+
+  function voceNegliEsiti(dose) {
+    return new Promise(function (risolvi) {
+      let concluso = false;
+      let attesa = null;
+      function concludi(valore) {
+        if (concluso) return;
+        concluso = true;
+        if (attesa !== null) clearTimeout(attesa);
+        risolvi(valore);
+      }
+      attesa = setTimeout(function () { concludi(null); }, ATTESA_TACCUINO_MS);
+      let apertura;
+      try {
+        apertura = self.indexedDB.open(NOME_DB);
+      } catch {
+        concludi(null);
+        return;
+      }
+      apertura.onupgradeneeded = function () {
+        apertura.transaction.abort();
+      };
+      apertura.onerror = function () { concludi(null); };
+      apertura.onblocked = function () { concludi(null); };
+      apertura.onsuccess = function () {
+        const db = apertura.result;
+        function chiudiDb() {
+          db.close();
+        }
+        db.onversionchange = chiudiDb;
+        if (concluso) {
+          chiudiDb();
+          return;
+        }
+        try {
+          if (!db.objectStoreNames.contains(IMPOSTAZIONI)) {
+            chiudiDb();
+            concludi(null);
+            return;
+          }
+          const lettura = db.transaction(IMPOSTAZIONI, "readonly").objectStore(IMPOSTAZIONI).get(CHIAVE_ESITI);
+          lettura.onsuccess = function () {
+            chiudiDb();
+            const valore = lettura.result && Array.isArray(lettura.result.valore) ? lettura.result.valore : [];
+            const voce = valore.find(function (v) {
+              return v !== null && typeof v === "object" &&
+                v.farmaco_id === dose.farmaco_id && v.data === dose.data && v.dose_numero === dose.dose_numero;
+            });
+            concludi(voce || null);
+          };
+          lettura.onerror = function () {
+            chiudiDb();
+            concludi(null);
+          };
+        } catch {
+          chiudiDb();
+          concludi(null);
+        }
+      };
+    });
+  }
+
+  // The body for a dose with an open outcome of a presa: never a reminder to
+  // take it, never "già registrata" (M1, M3).
+  function corpoDaVerificare(dose, voce) {
+    const ora = oraDiTesto(voce.ora_tocco);
+    const frase = (ora !== null ? "presa segnata alle " + ora : "presa segnata") +
+      ", registrazione da verificare. Apri l'app per controllarla.";
+    const quando = dose.istante_ms === null ? null : new Date(dose.istante_ms);
+    if (quando === null || Number.isNaN(quando.getTime())) {
+      return frase.charAt(0).toUpperCase() + frase.slice(1);
+    }
+    return "Dose delle " + dueCifre(quando.getHours()) + ":" + dueCifre(quando.getMinutes()) + ": " + frase;
+  }
+
   function statoChiuso(riga) {
     if (riga === null || typeof riga !== "object") return null;
     return Object.prototype.hasOwnProperty.call(CHIUSE, riga.stato) ? riga.stato : null;
@@ -210,14 +297,30 @@
     const notifica = { titolo: messaggio.titolo, opzioni: { body: messaggio.corpo }, inviato: messaggio.inviato };
     if (messaggio.dose !== null) {
       notifica.opzioni.tag = tagDose(messaggio.dose);
+      // Both reads start together, each bounded by ATTESA_TACCUINO_MS.
+      const promessaVoce = voceNegliEsiti(messaggio.dose);
       let riga = null;
       try {
         riga = await rigaNelTaccuino(messaggio.dose);
       } catch {
         riga = null;
       }
+      let voce = null;
+      try {
+        voce = await promessaVoce;
+      } catch {
+        voce = null;
+      }
       const stato = statoChiuso(riga);
-      if (stato !== null) {
+      if (voce !== null) {
+        // S2a: an open outcome of a presa wins over the ledger, which for a
+        // presa left in the old queue would say "già registrata".
+        try {
+          notifica.opzioni.body = corpoDaVerificare(messaggio.dose, voce);
+        } catch {
+          notifica.opzioni.body = messaggio.corpo;
+        }
+      } else if (stato !== null) {
         try {
           notifica.opzioni.body = corpoRiscritto(messaggio.dose, stato, riga);
         } catch {

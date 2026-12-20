@@ -25,9 +25,12 @@
 //    the fallback. Here the fan-out stays raw inside `_api`.
 //  - Every other method is an explicit one-line forwarder to `_api`
 //    (27 forwarders). A completeness vitest guards against surface drift.
-//  - upsertLogsBatch is NO LONGER a forwarder (CS-4 S2c-2b): it is the
-//    offline write-path -- taccuino-prima anche online, indivisible touch,
-//    FIFO delivery. See the write-path section at the bottom.
+//  - upsertLogsBatch is NOT a forwarder: since S2a it is the registration IN
+//    LINE (decision 1 of 2026-11-12). Nothing is queued and nothing is sent
+//    later by itself: the request goes now, with a wait W, and its outcome is
+//    classified (registered, refused, never left, to verify). The old queue
+//    keeps only the elements left by the previous release, which leave only
+//    on the person's tap ("Invia adesso"). See the sections at the bottom.
 //
 // Freshness (Q4=A): owned here, persisted in localStorage under
 // MIRROR_FRESHNESS_KEY (ISO-8601 UTC), bumped ONLY after a successful
@@ -50,25 +53,114 @@ import {
 // Q-LETTO-6=A already opened: zero new edges in the import graph. The
 // guardian gains a read exactly where it already writes.
 import { salvaAvviso, MOTIVI_AVVISO, elencaAvvisi } from "./avvisiStore.js";
-// SENTINEL_QOCT_IMPORT_GATE
-import { OUTBOX_ATTEMPT_GATE_MS } from "../../domain/constants.js";
+// SENTINEL_S2A_IMPORT
+import {
+  ATTESA_REGISTRAZIONE_MS,
+  ATTESA_RILETTURA_MS,
+  MARGINE_NON_REGISTRATA_MS,
+} from "../../domain/constants.js";
+import {
+  ESITI,
+  CAUSE,
+  chiaveEsito,
+  bersaglioDi,
+  causaDelRifiuto,
+  classificaEsito,
+} from "../../domain/esitoRegistrazione.js";
+import { RepositoryError } from "./RepositoryError.js";
+import { sondaRete } from "./sondaRete.js";
+import {
+  leggiEsiti as leggiEsitiSalvati,
+  salvaEsiti as salvaEsitiSalvati,
+  scriviCopiaWorker,
+} from "./esitiStore.js";
 
 const MIRROR_FRESHNESS_KEY = "pharmatimer.mirrorFreshness";
 
-// Q-SEX-3=A / Q-SEX-4=A: Spec 14.3 gives the internal-exception class --
-// and only it -- a counter. Three failed deliveries, then the parking lot.
-const INTERNAL_MAX_ATTEMPTS = 3;
+// S2a: the time of the Mini's last answer, 2xx or 4xx, in epoch ms. It
+// feeds the text "il Mini non risponde (ultima risposta alle ...)".
+const ULTIMA_RISPOSTA_KEY = "pharmatimer.ultimaRispostaMini";
+
+const OP_CHE_AGGIUNGONO = Object.freeze(["presa", "salta", "sospendi"]);
+
+/**
+ * Race a promise against W. Never rejects: {tipo: 'ok', valore},
+ * {tipo: 'errore', err} or {tipo: 'scaduta'}. The promise itself is not
+ * cancelled: the caller may keep following it.
+ */
+function conAttesa(promessa, attesaMs) {
+  let timer = null;
+  const scadenza = new Promise((risolvi) => {
+    timer = setTimeout(() => risolvi({ tipo: "scaduta" }), attesaMs);
+  });
+  const esito = Promise.resolve(promessa).then(
+    (valore) => ({ tipo: "ok", valore }),
+    (err) => ({ tipo: "errore", err })
+  );
+  return Promise.race([esito, scadenza]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+/** The phone reaches the Mini through Tailscale when the origin is MagicDNS. */
+function origineTailscale() {
+  try {
+    return typeof location !== "undefined" && /\.ts\.net$/i.test(location.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The error a failed registration carries up to the state layer: the records
+ * of the doses not registered, and the keys of those that are.
+ */
+function erroreRegistrazione(esiti, registrate) {
+  const err = new RepositoryError({
+    code: "REGISTRAZIONE",
+    message: "Registrazione non riuscita",
+  });
+  err.esiti = esiti;
+  err.registrate = registrate;
+  return err;
+}
+
+const STATI_CHIUSI = Object.freeze(["presa", "saltata", "sospesa"]);
+
+/**
+ * True when the Mini's row was born after the element entered the old
+ * queue. The Mini gives `created_at` as wall time of Europe/Rome without an
+ * offset (tempo.py: session tz SYSTEM), read here on the phone's clock, the
+ * fixed-zone limit of decision 7 of the STATO. Unreadable times count as
+ * "after": the element is then not sent, which removes nothing.
+ */
+function nataDopo(creataMini, creatoElemento) {
+  const a = Date.parse(creataMini);
+  const b = Date.parse(creatoElemento);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+  return a > b;
+}
 
 export class SyncRepository {
-  constructor(api, local) {
+  /**
+   * @param {object} api
+   * @param {object} local
+   * @param {{sonda?: Function}} [opzioni]  the external probe, injectable so
+   *   that no test ever reaches the network (default: sondaRete.js)
+   */
+  constructor(api, local, { sonda = sondaRete } = {}) {
     this._api = api;
     this._local = local;
-    // SENTINEL_QOCT_DRAINING_FIELD
-    // Q-QSEPT-3=A: non-overlap guard as an INSTANCE field. Legitimate
-    // because `repo` is an eager singleton (repository/index.js, measured
-    // at CS-4.25): every trigger reaches the same object, so one flag is
-    // enough and no module-level state is needed.
-    this._draining = false;
+    this._sonda = sonda;
+    // SENTINEL_S2A_FIELDS
+    // The gestures go one at a time, in the order of the taps, like the old
+    // queue did: a second gesture waits for the first outcome.
+    this._fila = Promise.resolve();
+    // Requests that outlived W: dose key -> {inviataMs}. In memory on
+    // purpose: a restart abandons them, and rule 4.1 B covers that case.
+    this._aperte = new Map();
+    // Listeners of the late outcomes of those requests.
+    this._ascoltatori = new Set();
     // SENTINEL_QZANCA_UNREACHABLE_FIELD
     // Q-ZAGARA-1=A / Q-OGIVA-6=A: the third indicator state is an
     // ORTHOGONAL latch (Spec 14.2.6 :1083), not a fourth value in the
@@ -98,6 +190,7 @@ export class SyncRepository {
     // lone localStorage failure must not skip a fact about
     // connectivity.
     this._unreachable = false;
+    this._timbraRisposta();
     // Benign best-effort: a lone localStorage failure leaves the mirror
     // updated but the timestamp behind (display-only staleness, never
     // M1/M2/M3). Written AFTER the mirror-write by the callers.
@@ -122,6 +215,7 @@ export class SyncRepository {
       // DB_UNAVAILABLE proves the server ANSWERED, so it EXTINGUISHES.
       // A throw with no `.code` is a Dexie fault and touches NOTHING.
       if (err && err.code) this._unreachable = err.code === "DB_UNAVAILABLE";
+      if (err && err.code && err.code !== "DB_UNAVAILABLE") this._timbraRisposta();
       if (err && err.code === "DB_UNAVAILABLE") {
         return this._local.getFarmaci({ soloAttivi: true });
       }
@@ -141,6 +235,7 @@ export class SyncRepository {
       // DB_UNAVAILABLE proves the server ANSWERED, so it EXTINGUISHES.
       // A throw with no `.code` is a Dexie fault and touches NOTHING.
       if (err && err.code) this._unreachable = err.code === "DB_UNAVAILABLE";
+      if (err && err.code && err.code !== "DB_UNAVAILABLE") this._timbraRisposta();
       if (err && err.code === "DB_UNAVAILABLE") {
         return this._local.getAllOrari();
       }
@@ -159,6 +254,7 @@ export class SyncRepository {
       // DB_UNAVAILABLE proves the server ANSWERED, so it EXTINGUISHES.
       // A throw with no `.code` is a Dexie fault and touches NOTHING.
       if (err && err.code) this._unreachable = err.code === "DB_UNAVAILABLE";
+      if (err && err.code && err.code !== "DB_UNAVAILABLE") this._timbraRisposta();
       if (err && err.code === "DB_UNAVAILABLE") {
         return this._local.getLogByRange(dataDa, dataA);
       }
@@ -218,100 +314,394 @@ export class SyncRepository {
   withTransaction(mode, storeNames, fn) { return this._api.withTransaction(mode, storeNames, fn); }
 
   // ==========================================================
-  // Write-path guard (CS-4 S2c-2b, Spec 14.3 / 14.4.4 / 14.6.2)
+  // The registration in line (S2a, decision 1 of 2026-11-12)
   // ==========================================================
-  // TACCUINO-PRIMA ANCHE ONLINE (14.6.2): a gesture is first annotated in
-  // the local ledger AND in the outbox, in ONE transaction, and only then
-  // delivered. No tap ever lives in volatile memory alone, so the windows
-  // "response lost" and "crash before enqueue" cannot exist (M1/M2).
+  // SENTINEL_S2A_REGISTRAZIONE_IN_LINEA
+  // Nothing is annotated before the Mini answers and nothing stays queued
+  // for later: the request goes now, it fails in sight, and its outcome is
+  // classified per dose (domain/esitoRegistrazione.js). "Non registrata" is
+  // certain only when the request never left -- the browser was offline
+  // before the send, or an earlier element of the gesture was uncertain --
+  // or when the Mini says so; anything else is "da verificare".
+  //
+  // The contract to the state layer: full success RESOLVES with the rows; any
+  // failure REJECTS with code REGISTRAZIONE, carrying `esiti` (one record per
+  // dose that is not registered) and `registrate` (the keys that are).
 
   async upsertLogsBatch(logs, op = null) {
-    // SENTINEL_S2C2B_UPSERT_OVERRIDE
+    // SENTINEL_S2A_UPSERT
     if (!logs || logs.length === 0) return [];
+    return this._inFila(() => this._registra(logs, op));
+  }
 
-    const elements = splitIntoElements({ op, logs });
-
-    // INVARIANTE TOCCO INDIVISIBILE (14.3): ledger rows and queue elements
-    // commit together or not at all. `_local.withTransaction` is called
-    // EXPLICITLY: the same-named forwarder of this class goes to `_api`,
-    // whose implementation ignores storeNames and has NO real rollback.
-    // The nested `_local.upsertLogsBatch` opens `rw` on log_assunzioni
-    // only -- a subset of this scope, hence a legal sub-transaction (WP5)
-    // -- and `_wrap` re-throws RepositoryError as-is, so an inner abort
-    // crosses the parent scope instead of being swallowed (L3, measured).
-    // SENTINEL_S2C2B_TOUCH_TX
-    const written = await this._local.withTransaction(
-      "rw",
-      ["log_assunzioni", "outbox"],
-      async () => {
-        const rows = await this._local.upsertLogsBatch(logs);
-        await this._local.outboxEnqueue(elements);
-        return rows;
-      }
+  _inFila(fn) {
+    const turno = this._fila.then(fn, fn);
+    this._fila = turno.then(
+      () => undefined,
+      () => undefined
     );
+    return turno;
+  }
 
-    // Past this line nothing may reject (Q-QUATER-5=A): the touch is
-    // annotated, and an annotated touch is never rolled back by the UI
-    // (14.5.4). Delivery outcomes are handled inside the drain, per 14.3.
-    // SENTINEL_QLEVA_WRITEPATH_GATE_REMOVED
-    // Q-LEVA-1=A: the gate `if (delivered > 0)` is GONE and the Chiusura
-    // del giro now lives inside `_drainOutbox`, shared by both callers.
-    // The window is no longer the rows of the GESTURE but those of the
-    // elements that actually LEFT the queue -- a NARROWING, declared: a
-    // row whose element is still queued keeps a live promise, so 14.4.4
-    // shields it and rereading it would correct nothing.
-    await this._drainOutbox();
+  async _registra(logs, op) {
+    const elementi = splitIntoElements({ op, logs });
+    // A gesture whose route cannot be derived is refused before anything
+    // leaves: the ordinary error surface, and no record to show.
+    const instradabile = (el) => {
+      if (el.stato !== "pending") return false;
+      const d = deriveDelivery(el);
+      if (!d) return false;
+      if (d.method === "batch") return true;
+      return this._patchForVerb(d.verb, (d.rows || [])[0] || {}, el.client_op_id) !== null;
+    };
+    if (!elementi.every(instradabile)) {
+      throw new RepositoryError({
+        code: "GENERIC",
+        message: "Registrazione non costruibile: non è partito niente",
+      });
+    }
 
-    // s.6.265 (Q-TER-3=A): the return is what was really persisted
-    // locally, invariant with respect to the network.
-    return written;
+    // SENTINEL_S2A_OFFLINE_NON_PARTITA
+    // The browser is offline BEFORE the send: nothing leaves, so here and
+    // only here "non registrata" is certain without asking the Mini. `true`
+    // proves nothing (s.6.271) and never stands for a connection.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this._unreachable = true;
+      throw erroreRegistrazione(
+        elementi.map((el) => this._esitoDi(el, op, ESITI.NON_REGISTRATA, CAUSE.OFFLINE, null)),
+        []
+      );
+    }
+
+    const esiti = [];
+    const riusciti = [];
+    let fermo = false;
+    for (const el of elementi) {
+      if (fermo) {
+        // SENTINEL_S2A_STOP_ALL_INCERTO
+        // After an uncertain element the gesture stops: what follows never
+        // leaves, so it is "non registrata" for certain.
+        esiti.push(this._esitoDi(el, op, ESITI.NON_REGISTRATA, CAUSE.NON_PARTITA, null));
+        continue;
+      }
+      const inviataMs = Date.now();
+      const chiamata = this._inviaElemento(el);
+      const r = await conAttesa(chiamata, ATTESA_REGISTRAZIONE_MS);
+      if (r.tipo === "ok") {
+        this._unreachable = false;
+        this._timbraRisposta();
+        await this._dopoLaConsegna(el, r.valore);
+        riusciti.push(el);
+        continue;
+      }
+      const codice = r.tipo === "errore" && r.err ? r.err.code : undefined;
+      if (codice && codice !== "DB_UNAVAILABLE") {
+        // The Mini answered NO to this request: definitive. The gesture goes
+        // on, since a refusal of one dose says nothing of the next one.
+        this._unreachable = false;
+        this._timbraRisposta();
+        esiti.push(this._esitoDi(el, op, ESITI.RIFIUTATA, causaDelRifiuto(codice), inviataMs));
+        continue;
+      }
+      // SENTINEL_S2A_INCERTO
+      // Unreachable, a 5xx, a throw with no code, or W elapsed: uncertain.
+      // A request that outlived W stays OPEN and is followed to its end.
+      if (codice === "DB_UNAVAILABLE" || r.tipo === "scaduta") this._unreachable = true;
+      if (r.tipo === "scaduta") this._seguiLaRichiestaAperta(el, chiamata, inviataMs);
+      esiti.push(this._esitoDi(el, op, ESITI.DA_VERIFICARE, CAUSE.MINI, inviataMs));
+      fermo = true;
+    }
+
+    const registrate = riusciti.map((el) => chiaveEsito((el.logs || [])[0] || {}));
+    if (esiti.length === 0) {
+      // Advisory and bounded: the mirror catches up with the Mini, and a
+      // slow answer never holds the next gesture beyond W2.
+      await conAttesa(
+        this._refreshTouchedWindow(riusciti.flatMap((el) => el.logs || [])),
+        ATTESA_RILETTURA_MS
+      );
+      return logs;
+    }
+
+    // SENTINEL_S2A_RILETTURA_DOPO_IL_FALLIMENTO
+    // After a failure: the reread of those doses from the Mini and, together,
+    // the external probe (decision 1), each within W2.
+    const [letture, rete] = await Promise.all([
+      this._rileggi(esiti),
+      this._sondaSicura(),
+    ]);
+    const finali = esiti.map((e) => this._classifica(e, letture, rete));
+    throw erroreRegistrazione(
+      finali.filter((e) => e.esito !== null),
+      [...registrate, ...finali.filter((e) => e.esito === null).map((e) => e.chiave)]
+    );
+  }
+
+  /** The request of ONE element, routed by its verb (Q-TER-1=A). */
+  _inviaElemento(el) {
+    return Promise.resolve().then(() => {
+      const d = deriveDelivery(el);
+      const rows = d.rows || [];
+      if (d.method === "batch") {
+        // The copies keep `stato`, because ApiRepository detects the couple
+        // by predicate; the frozen rows are never mutated (M3).
+        return this._api.upsertLogsBatch(
+          rows.map((r) => ({ ...r, client_op_id: el.client_op_id }))
+        );
+      }
+      const head = rows[0];
+      const patch = this._patchForVerb(d.verb, head, el.client_op_id);
+      return this._api.upsertLog(head.farmaco_id, head.data, head.dose_numero, patch);
+    });
   }
 
   /**
-   * Drain the outbox FIFO, one delivery at a time (14.3, "fila indiana").
-   * The queue stops ONLY on unreachable / 5xx / UNAUTHORIZED; a parked
-   * element does NOT block it. Never throws: see Q-QUATER-5=A.
-   *
-   * @returns {Promise<number>} elements delivered in this pass
+   * What a 2xx leaves on the phone: the rows the Mini confirmed join the
+   * local copy, for showing, and the "due dosi molto vicine" notice is
+   * persisted (decision 2 of 2026-11-04). Never throws.
    */
-  /**
-   * PUBLIC drain entry point (Q-QSEPT-3=A / Q-QSEPT-5=A / Q-QSEPT-6=A).
-   * Called by the trigger thunk of actions.js. NEVER throws.
-   *
-   * @returns {Promise<number>} elements delivered in this pass
-   */
-  async drainOutbox() {
-    // SENTINEL_QOCT_PUBLIC_DRAIN
-    if (this._draining) return 0;
-    // Q-QSEPT-4=A / s.6.271: `navigator.onLine` is consulted INSIDE the
-    // pass and suppresses THIS pass only. No `offline` listener and no
-    // persistent stop -- Spec 14.2.3 prescribes one, and this is the
-    // documented deviation. On iOS standalone the `online` event is not
-    // guaranteed on return from suspension, so a stop raised by `offline`
-    // could stay up forever and real doses would remain undelivered and
-    // invisible until CS-5, which is M2.
-    //
-    // FAIL-SAFE: the flag is compared to `false`, so a missing navigator
-    // property (undefined) PROCEEDS. Absence of information must never
-    // suppress a delivery.
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      // SENTINEL_QZANCA_LATCH_SOPPRESSIONE
-      // Q-ZAGARA-5=A -- ASYMMETRIC role: `navigator.onLine` may LIGHT
-      // the latch and may NEVER extinguish it. `false` is a positive
-      // claim of absence; `true` is not, which is the whole reason
-      // s.6.271 exists.
-      this._unreachable = true;
-      return 0;
-    }
-    this._draining = true;
+  async _dopoLaConsegna(el, risposta) {
+    const corpo = Array.isArray(risposta) ? risposta[0] : risposta;
+    const ricalcoloApplicato =
+      !corpo || corpo.ricalcolo == null || corpo.ricalcolo === "applicato";
+    const righe = (el.logs || []).filter((_, i) => i === 0 || ricalcoloApplicato);
     try {
-      return await this._drainOutbox();
-    } finally {
-      // Released in `finally` on purpose: `_drainOutbox` is written never
-      // to throw, but a flag left raised by an unforeseen throw would
-      // silence EVERY later trigger for the rest of the session (M2).
-      this._draining = false;
+      await this._local.upsertLogsBatch(righe);
+    } catch {
+      // The copy catches up at the next read of the Mini.
     }
+    if (corpo && corpo.avviso && typeof corpo.avviso === "object") {
+      await this._avvisaSuIntervalloMinimo(el, el.logs || [], corpo.avviso);
+    }
+  }
+
+  /** One outcome record, for the primary row of an element. */
+  _esitoDi(el, op, esito, causa, inviataMs) {
+    const riga = (el.logs || [])[0] || {};
+    const presa = op === "presa" && riga.stato === "presa";
+    return {
+      chiave: chiaveEsito(riga),
+      farmaco_id: riga.farmaco_id,
+      data: riga.data,
+      dose_numero: riga.dose_numero,
+      esito,
+      causa,
+      op,
+      presa,
+      // The value frozen at the tap (M3): the time the person marked.
+      ora_tocco: presa ? (riga.ora_effettiva ?? null) : (el.created_at ?? null),
+      inviata_ms: inviataMs,
+      bersaglio: bersaglioDi(op, riga),
+      ultima_risposta_ms: null,
+      tailscale: false,
+      stato_mini: null,
+      ora_mini: null,
+      quando_ms: Date.now(),
+    };
+  }
+
+  /** Classify one record against the reread; `esito: null` = registered. */
+  _classifica(e, letture, rete) {
+    const l = letture.get(e.chiave);
+    const risultato = classificaEsito(e, {
+      risposto: Boolean(l && l.risposto),
+      riga: l ? l.riga : null,
+      rete,
+      aperta: this._aperte.has(e.chiave),
+      adessoMs: Date.now(),
+      attesaMs: ATTESA_REGISTRAZIONE_MS,
+      margineMs: MARGINE_NON_REGISTRATA_MS,
+      ultimaRispostaMs: this.getUltimaRisposta(),
+      tailscale: origineTailscale(),
+    });
+    return risultato === null ? { chiave: e.chiave, esito: null } : risultato;
+  }
+
+  /**
+   * Reread doses from the Mini, the bare read with no fallback on the copy.
+   * One request per (farmaco, day), each within W2. Never throws.
+   * @returns {Promise<Map<string, {risposto: boolean, riga: object|null}>>}
+   */
+  async _rileggi(voci) {
+    const letture = new Map();
+    const gruppi = new Map();
+    for (const v of voci) {
+      const g = `${v.farmaco_id}|${v.data}`;
+      if (!gruppi.has(g)) gruppi.set(g, []);
+      gruppi.get(g).push(v);
+    }
+    await Promise.all(
+      [...gruppi.values()].map(async (gruppo) => {
+        const { farmaco_id, data } = gruppo[0];
+        const r = await conAttesa(
+          Promise.resolve().then(() => this._api.getLogByFarmacoData(farmaco_id, data)),
+          ATTESA_RILETTURA_MS
+        );
+        const codice = r.tipo === "errore" && r.err ? r.err.code : undefined;
+        // Only a row list, or NOT_FOUND (the farmaco is gone), says what the
+        // Mini holds for the dose. Any other code proves an answer and no more.
+        const risposto = r.tipo === "ok" || codice === "NOT_FOUND";
+        if (r.tipo === "ok" || (codice && codice !== "DB_UNAVAILABLE")) {
+          this._unreachable = false;
+          this._timbraRisposta();
+        } else if (r.tipo === "scaduta" || codice === "DB_UNAVAILABLE") {
+          this._unreachable = true;
+        }
+        const righe = r.tipo === "ok" && Array.isArray(r.valore) ? r.valore : [];
+        for (const v of gruppo) {
+          const riga = righe.find((x) => x && x.dose_numero === v.dose_numero) ?? null;
+          letture.set(v.chiave, { risposto, riga: risposto ? riga : null });
+        }
+      })
+    );
+    return letture;
+  }
+
+  /**
+   * SENTINEL_S2A_RILEGGI_ESITI
+   * The reread of the triggers: the open outcomes are classified again,
+   * with the reread and the probe together. Nothing is ever sent. NEVER
+   * throws; null when nothing could be done.
+   * @param {object[]} esiti
+   * @returns {Promise<{esiti: object[], registrate: string[], risposto: boolean}|null>}
+   */
+  async rileggiEsiti(esiti) {
+    try {
+      const lista = Array.isArray(esiti)
+        ? esiti.filter((e) => e && typeof e.chiave === "string")
+        : [];
+      if (lista.length === 0) return { esiti: [], registrate: [], risposto: false };
+      const [letture, rete] = await Promise.all([
+        this._rileggi(lista),
+        this._sondaSicura(),
+      ]);
+      const finali = lista.map((e) => this._classifica(e, letture, rete));
+      return {
+        esiti: finali.filter((e) => e.esito !== null),
+        registrate: finali.filter((e) => e.esito === null).map((e) => e.chiave),
+        risposto: lista.some((e) => letture.get(e.chiave)?.risposto === true),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * SENTINEL_S2A_RICHIESTA_APERTA
+   * A request that outlived W is followed to its end, and its end is told
+   * to the listeners: registered on a late 2xx, refused on a late 4xx,
+   * closed otherwise. Rule 4.1 B: while it is open no reread concludes "non
+   * registrata", and a restart abandons it (the margin covers that).
+   */
+  _seguiLaRichiestaAperta(el, chiamata, inviataMs) {
+    const chiave = chiaveEsito((el.logs || [])[0] || {});
+    this._aperte.set(chiave, { inviataMs });
+    chiamata.then(
+      async (valore) => {
+        this._aperte.delete(chiave);
+        this._unreachable = false;
+        this._timbraRisposta();
+        await this._dopoLaConsegna(el, valore);
+        this._notifica({ chiave, tipo: "registrata" });
+      },
+      (err) => {
+        this._aperte.delete(chiave);
+        const codice = err && err.code;
+        if (codice && codice !== "DB_UNAVAILABLE") {
+          this._unreachable = false;
+          this._timbraRisposta();
+          this._notifica({ chiave, tipo: "rifiutata", causa: causaDelRifiuto(codice) });
+          return;
+        }
+        this._notifica({ chiave, tipo: "chiusa" });
+      }
+    );
+  }
+
+  /** The external probe within W2: true, false, never a rejection. */
+  async _sondaSicura() {
+    try {
+      return (await this._sonda({ attesaMs: ATTESA_RILETTURA_MS })) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** True while the request of this dose is still open. */
+  richiestaAperta(chiave) {
+    return this._aperte.has(chiave);
+  }
+
+  /** Listen to the late outcomes; returns the function that stops it. */
+  ascoltaEsiti(fn) {
+    if (typeof fn !== "function") return () => {};
+    this._ascoltatori.add(fn);
+    return () => this._ascoltatori.delete(fn);
+  }
+
+  _notifica(evento) {
+    for (const fn of this._ascoltatori) {
+      try {
+        fn(evento);
+      } catch {
+        // a listener never stops the others
+      }
+    }
+  }
+
+  // ---- The time of the Mini's last answer ------------------
+
+  _timbraRisposta() {
+    try {
+      localStorage.setItem(ULTIMA_RISPOSTA_KEY, String(Date.now()));
+    } catch {
+      // advisory, like the freshness
+    }
+  }
+
+  /** Epoch ms of the Mini's last answer, or null. Never throws. */
+  getUltimaRisposta() {
+    try {
+      const v = Number(localStorage.getItem(ULTIMA_RISPOSTA_KEY));
+      return Number.isFinite(v) && v > 0 ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- The outcomes, for showing ---------------------------
+
+  /** The stored outcomes (esitiStore.js). Never throws. */
+  leggiEsiti() {
+    return leggiEsitiSalvati();
+  }
+
+  /**
+   * Store the outcomes in their two seats: localStorage for the app, the
+   * worker's copy in IndexedDB (point 1 A of 2026-12-20). The copy lists the
+   * open outcomes of a presa and the presa elements left in the old queue.
+   * Never throws.
+   * @param {Record<string, object>} esiti
+   */
+  async salvaEsiti(esiti) {
+    salvaEsitiSalvati(esiti);
+    const voci = [];
+    for (const e of Object.values(esiti || {})) {
+      if (e && e.presa === true) {
+        voci.push({ farmaco_id: e.farmaco_id, data: e.data, dose_numero: e.dose_numero, ora_tocco: e.ora_tocco ?? null });
+      }
+    }
+    try {
+      for (const el of await this.elencaRimaste()) {
+        const riga = (el.logs || [])[0];
+        if (el.op === "presa" && riga && riga.stato === "presa") {
+          voci.push({ farmaco_id: riga.farmaco_id, data: riga.data, dose_numero: riga.dose_numero, ora_tocco: riga.ora_effettiva ?? null });
+        }
+      }
+    } catch {
+      // the copy goes without them: the worker then shows what it shows today
+    }
+    await scriviCopiaWorker(voci);
   }
 
   // SENTINEL_QTARGA_CONTA_AVVISI
@@ -374,128 +764,110 @@ export class SyncRepository {
     return this._local.outboxCounts();
   }
 
-  async _drainOutbox() {
-    // SENTINEL_QLEVA_CHIUSURA_GIRO
-    // Chiusura del giro (Spec 14.3 :1115) in SEDE UNICA (Q-LEVA-1=A).
-    // BOTH callers inherit it here -- the write-path above and the public
-    // trigger drain -- so the clause can no longer hold on one path and be
-    // missed on the other. That asymmetry is the whole reason the impegno
-    // `chiusura-giro-condizionata` was opened (lezione 6.205, voce 125).
-    //
-    // ORDER IS LOAD-BEARING, not style: the reread runs AFTER the pass and
-    // NEVER inside it. While an element is queued its rows are shielded by
-    // 14.4.4, so a reread placed before the drop would hand back the very
-    // row the shield rejected and correct NOTHING. The drop removes the
-    // promise, the shield lifts, and only then does the server snapshot
-    // reach the mirror. Pinned by `letturaAlDrop` in the specchio suite.
-    //
-    // COST AT EMPTY QUEUE IS ZERO: `touched` stays empty and
-    // `_refreshTouchedWindow` returns on `dates.length === 0`. This is why
-    // the reread can be unconditional without a per-pass price.
-    const touched = [];
-    const delivered = await this._drainOutboxPass(touched);
-    await this._refreshTouchedWindow(touched);
-    return delivered;
-  }
+  // ==========================================================
+  // The elements left by the old queue (S2a: decision 11 of 2026-10-30,
+  // choice 4 A and points 2 A and 3 A of 2026-12-20)
+  // ==========================================================
+  // SENTINEL_S2A_RIMASTE
+  // They never leave by themselves: no drain, no trigger. They leave only on
+  // the person's tap, one at a time, through the delivery of the old queue
+  // (same targa, same outcomes). "Invia adesso" exists only for the elements
+  // that ADD a registration (presa, salta, sospendi), and only after a reread
+  // of the dose: a dose the Mini holds closed, or whose row was born after
+  // the element, is not sent. The elements that remove or move a
+  // registration (the undos, ripristina, recupero) only have "Elimina": the
+  // Mini keeps no modification time on its rows (v01_init.sql), so an old
+  // undo could remove a more recent registration unseen (M2).
 
-  async _drainOutboxPass(touched) {
-    // SENTINEL_S2C2B_FIFO_DELIVERY
-    let delivered = 0;
-    let lastId = null;
-    // Q-SEX-4=A: null until an element is skipped; from then on the queue
-    // advances PAST it instead of stopping the pass.
-    let afterId = null;
-    for (;;) {
-      let element = null;
-      try {
-        element =
-          afterId === null
-            ? await this._local.outboxNextPending()
-            : await this._local.outboxNextPendingAfter(afterId);
-      } catch {
-        return delivered; // local read failed: queue intact, retry at 14.2
-      }
-      if (!element) return delivered;
-      // Safety net: each pass must remove or park the head, so the id must
-      // change. A repeated head means no progress -- stop instead of
-      // spinning; the element stays queued and nothing is lost (M2).
-      if (element.id === lastId) return delivered;
-      lastId = element.id;
-
-      let outcome;
-      try {
-        outcome = await this._deliverElement(element);
-      } catch {
-        // INTERNAL class (Q-SEX-2=A): everything raised OUTSIDE the delivery
-        // try, PLUS the no-`.code` throws re-thrown from inside it. One
-        // handler for both, because outside the try nothing was ever sent,
-        // so the population is local by construction.
-        // SENTINEL_SEX_INTERNA_HANDLER
-        try {
-          outcome = await this._onInternalException(element);
-        } catch {
-          // Even the counter could not be written: Dexie itself is the
-          // resource that failed. The element stays `pending` and nothing is
-          // lost (M2). Parking would need the very same broken store, so no
-          // other sede would make it reachable.
-          return delivered;
-        }
-      }
-      if (outcome === "halted") return delivered;
-      // SENTINEL_QLEVA_TOUCHED_PUSH
-      // Only an element that LEFT the queue feeds the window (Q-LEVA-1=A).
-      // `parked` and `ritentabile` keep a LIVE promise, so 14.4.4 still
-      // shields their rows and the mirror is ALREADY right: adding them
-      // would buy a read and change nothing. `halted` cannot reach this
-      // line -- the early return above already left the function, and the
-      // queue was not walked, so Spec :1115 does not apply to that pass.
-      if (outcome === "delivered" || outcome === "refused") {
-        for (const riga of element.logs || []) touched.push(riga);
-      }
-      if (outcome === "delivered") delivered += 1;
-      if (outcome === "ritentabile") afterId = element.id;
-    }
+  /** The left elements, pending and parked, in tap order. MAY reject. */
+  async elencaRimaste() {
+    const pending = await this._local.outboxList("pending");
+    const parked = await this._local.outboxList("parked");
+    return [...pending, ...parked].sort((a, b) => a.id - b.id);
   }
 
   /**
-   * INTERNAL class handler (Q-SEX-2=A / Q-SEX-3=A / Q-SEX-4=A).
-   * Counts one failed attempt on the element and parks it once the budget
-   * is spent, so the queue is never blocked for good: a permanent stop
-   * behind one element is the M2 mode Q-QQUIN-2=A rejected.
-   *
-   * @returns {Promise<"parked"|"ritentabile">}
+   * "Invia adesso". NEVER throws.
+   * @returns {Promise<{esito: string, stato_mini?: string|null, ora_mini?: string|null, motivo?: string|null, ultimaRispostaMs?: number|null}>}
+   *   esito: inviata | rifiutata | non_inviata | non_risponde | rimasta |
+   *          non_inviabile | assente | errore
    */
-  async _onInternalException(element) {
-    // SENTINEL_QOCT_ATTEMPT_GATE
-    // Q-QSEPT-1=A / Q-QOCT-3=A. The budget is spent per ELEMENT, not per
-    // pass. Without this gate three rapid taps on different doses run three
-    // write-path passes in seconds, each charging one attempt to the SAME
-    // head element, which parks a real dose as ERRORE_INTERNO_RIPETUTO with
-    // no retry and no surface until CS-5.
-    //
-    // FAIL-SAFE, not negotiable: an absent, null or unparseable timestamp
-    // makes Date.parse return NaN, and `NaN < X` is false, so the element
-    // PROCEEDS and the attempt is charged. Suppressing a delivery on
-    // missing information would be M2. Elements enqueued before this
-    // release carry no timestamp and are therefore unaffected.
-    const sinceLast = Date.now() - Date.parse(element.last_attempt_at);
-    if (sinceLast < OUTBOX_ATTEMPT_GATE_MS) {
-      // Too soon: do NOT charge the attempt. The element stays `pending`
-      // and the caller advances the cursor past it (Q-SEX-4=A), so the
-      // queue never stops behind it.
-      return "ritentabile";
+  async inviaRimasta(id) {
+    let el;
+    try {
+      el = await this._local.outboxGet(id);
+    } catch {
+      return { esito: "errore" };
     }
-    // SENTINEL_SEX_ONINTERNAL
-    const next = (element.attempts || 0) + 1;
-    await this._local.outboxBumpAttempts(element.id, next);
-    if (next >= INTERNAL_MAX_ATTEMPTS) {
-      await this._local.outboxPark(
-        element.id,
-        PARK_REASONS.ERRORE_INTERNO_RIPETUTO
-      );
-      return "parked";
+    if (!el) return { esito: "assente" };
+    const riga = (el.logs || [])[0];
+    if (!OP_CHE_AGGIUNGONO.includes(el.op) || !riga) return { esito: "non_inviabile" };
+
+    // SENTINEL_S2A_RIMASTA_RILETTURA
+    // The reread of the dose BEFORE anything leaves.
+    const chiave = chiaveEsito(riga);
+    const letture = await this._rileggi([
+      { chiave, farmaco_id: riga.farmaco_id, data: riga.data, dose_numero: riga.dose_numero },
+    ]);
+    const l = letture.get(chiave);
+    if (!l || !l.risposto) {
+      return { esito: "non_risponde", ultimaRispostaMs: this.getUltimaRisposta() };
     }
-    return "ritentabile";
+    const rigaMini = l.riga;
+    if (rigaMini && STATI_CHIUSI.includes(rigaMini.stato)) {
+      return {
+        esito: "non_inviata",
+        motivo: "chiusa",
+        stato_mini: rigaMini.stato,
+        ora_mini: rigaMini.ora_effettiva ?? null,
+      };
+    }
+    if (rigaMini && nataDopo(rigaMini.created_at, el.created_at)) {
+      return { esito: "non_inviata", motivo: "cambiata" };
+    }
+
+    // The delivery of the old queue, bounded by W. Its effects on the queue
+    // (remove, park) still apply when the answer comes later: they are the
+    // end of THIS tap's request, not a sending by itself.
+    const r = await conAttesa(
+      Promise.resolve().then(() => this._deliverElement(el)),
+      ATTESA_REGISTRAZIONE_MS
+    );
+    if (r.tipo === "scaduta") {
+      return { esito: "non_risponde", ultimaRispostaMs: this.getUltimaRisposta() };
+    }
+    if (r.tipo === "errore") return { esito: "errore" };
+    const outcome = r.valore;
+    if (outcome === "delivered" || outcome === "refused") {
+      await conAttesa(this._refreshTouchedWindow(el.logs || []), ATTESA_RILETTURA_MS);
+    }
+    if (outcome === "delivered") return { esito: "inviata" };
+    if (outcome === "halted") {
+      return { esito: "non_risponde", ultimaRispostaMs: this.getUltimaRisposta() };
+    }
+    if (outcome === "ritentabile") return { esito: "rimasta" };
+    if (outcome === "refused") return { esito: "rifiutata", motivo: "chiusa" };
+    let motivo = null;
+    try {
+      const dopo = await this._local.outboxGet(id);
+      motivo = dopo ? (dopo.parked_reason ?? null) : null;
+    } catch {
+      motivo = null;
+    }
+    return { esito: "rifiutata", motivo };
+  }
+
+  /**
+   * "Elimina", after the person's confirmation. Removes the element; the
+   * caller classifies the dose with a reread (point 3 A). MAY reject: the
+   * element is then still there, and nothing was lost.
+   * @returns {Promise<object|null>} the removed element
+   */
+  async eliminaRimasta(id) {
+    const el = await this._local.outboxGet(id);
+    if (!el) return null;
+    await this._local.outboxRemove(id);
+    return el;
   }
 
   /**
@@ -555,12 +927,12 @@ export class SyncRepository {
 
       // Q-SEX-2=A, POSITIONAL partition. No `.code` means the throw did not
       // come from transport but from the two pure-JS sites inside the try
-      // (rows.map, _patchForVerb). That is the INTERNAL class, which Spec
-      // 14.3 gives a counter: re-throw, so the drain handles it exactly like
-      // everything raised outside the try. Parking it here was the
-      // divergence that -sexies closes.
+      // (rows.map, _patchForVerb). That is the INTERNAL class: re-throw, and
+      // the caller (S2a: inviaRimasta) reports it, leaving the element as it
+      // is. Parking it here was the divergence that -sexies closed.
       // SENTINEL_SEX_RETHROW_NOCODE
       if (!code) throw err;
+      if (code !== "DB_UNAVAILABLE") this._timbraRisposta();
       // SENTINEL_QZANCA_LATCH_CONSEGNA
       // Q-OGIVA-3=A / Q-ZANCA-2=A -- ONE statement that lights AND
       // extinguishes, seated ABOVE the halting branch instead of
@@ -650,6 +1022,7 @@ export class SyncRepository {
     // ApiRepository is [presaRow, ricalcEcho]: the body is its first element.
     // `ritentabile` is the outcome that leaves the element pending without
     // charging an attempt: the server did not fail, the phone's store did.
+    this._timbraRisposta();
     const corpo = Array.isArray(risposta) ? risposta[0] : risposta;
     if (corpo && corpo.avviso && typeof corpo.avviso === "object") {
       const scritto = await this._avvisaSuIntervalloMinimo(element, rows, corpo.avviso);

@@ -17,22 +17,25 @@ export const GET_FARMACI_SOLO_ATTIVI = true;
 // Provider tick + rollover detect (AMB-6.G, Sessione 6)
 export const TICK_INTERVAL_MS = 60_000;
 
-// SENTINEL_QOCT_CONSTANTS
-// CS-4.26 (Spec 14.2). Q-QSEPT-2=A / Q-QOCT-1=A: TWO distinct constants
-// with the SAME value on purpose. They gate different things, and one
-// constant serving two purposes hides where it bites.
+// SENTINEL_S2A_CONSTANTS
+// S2a, the registration with the Mini unreachable (decision 1 of 2026-11-12,
+// waits of decision 8 and rule 4.1 B of 2026-12-20). The outbox drain and its
+// two constants are gone: nothing is sent later by itself.
 //
-// DRAIN_THROTTLE_MS -- minimum spacing between two TRIGGER-driven drain
-// passes (Spec 14.2.4). It NEVER gates the write-path pass: Spec 14.2.5
-// prescribes an immediate drain on a new write, and the two lines are
-// compatible only this way.
+// ATTESA_REGISTRAZIONE_MS -- W, the longest a registration request is waited
+// for before the outcome becomes uncertain. The request itself is not aborted
+// (apiClient.js is locked): it stays OPEN and is followed to its end.
 //
-// OUTBOX_ATTEMPT_GATE_MS -- minimum spacing between two attempts charged
-// to the SAME queue element (Spec 14.3, internal-exception class). Without
-// it, three rapid taps run three write-path passes in seconds, each
-// charging one attempt to the same head element, which parks a real dose.
+// ATTESA_RILETTURA_MS -- W2, the longest the reread of the dose and the
+// external probe are waited for, together.
 //
-// Both values are CONVENTIONAL: the defensibility comes from the
-// structure, not from the number.
-export const DRAIN_THROTTLE_MS = 60_000;
-export const OUTBOX_ATTEMPT_GATE_MS = 60_000;
+// MARGINE_NON_REGISTRATA_MS -- rule 4.1 B: a request that LEFT may still be
+// written by the Mini after the phone closed or abandoned it, so "non
+// registrata" is never concluded before W + this margin from the send, even
+// after a restart. A request that never left is "non registrata" at once.
+//
+// RILETTURA_THROTTLE_MS -- minimum spacing between two trigger rereads.
+export const ATTESA_REGISTRAZIONE_MS = 10_000;
+export const ATTESA_RILETTURA_MS = 5_000;
+export const MARGINE_NON_REGISTRATA_MS = 60_000;
+export const RILETTURA_THROTTLE_MS = 60_000;

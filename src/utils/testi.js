@@ -208,123 +208,31 @@ export function testoAvvisoDegradato() {
 }
 
 /* ============================================================
- * Indicatore di coda -- Spec 14.5.1. TRE stati in STATI_CODA piu il
- * collegamento come dimensione ORTOGONALE (s.6.274 ESTINTA qui: il quarto
- * stato di 14.5 p.1 e ora coperto, senza che STATI_CODA cresca a quattro).
- * SENTINEL_QOBLO_INDICATORE_TESTI
+ * Indicatore -- S2a (decisions 1 and 11; texts of decision 8, 2026-12-20).
+ * SENTINEL_S2A_INDICATORE_TESTI
  * ------------------------------------------------------------
- * THE REFERENT OF THE COUNT LIVES IN THE PHRASE (Q-OBLO-1=A). `N` counts
- * OUTBOX ELEMENTS: LocalRepository.outboxCounts :684 counts elements by
- * `stato`, and Spec 14.6 p.1 puts ONE plate per element, so an element is
- * ONE gesture and a single gesture may move TWO ledger rows -- the presa of
- * D plus the recalculation of D+1. It is therefore neither a count of doses
- * nor a count of rows, and a reader sitting in front of OggiView.jsx
- * :499-530, where six badges count DOSES inside the very same sticky
- * header, would read it as doses unless the phrase says otherwise. The noun
- * is not new: it is the one already load-bearing in the M3 clause at :22-25
- * of this file.
+ * Since S2a nothing is queued and nothing leaves by itself, so the old
+ * states "Tutto inviato" / "Da inviare" / "Da controllare" said false
+ * things ("si inviano da sole"). The indicator now says two facts only:
+ *   - the registrations LEFT on the phone by the previous release, which
+ *     never leave by themselves and are listed at the top of Oggi;
+ *   - the Mini that did not answer the last request, with the hour of its
+ *     last answer.
+ * With neither, there is nothing to say and the indicator is absent.
  *
- * THE THIRD STATE IS NOW COVERED, AND IT IS NOT A FOURTH VALUE
- * (Q-ZAGARA-1=A). Spec 14.2 p.6 :1083 asks for a mechanism to TURN OFF
- * "Senza collegamento" at empty queue, so that state COEXISTS with quiet
- * and cannot be a branch of the same cascade. It is an ORTHOGONAL latching
- * dimension: `STATI_CODA` stays at three, `scegliStatoCoda` still returns
- * three, and the surface stays ONE indicator on TWO lines. The source is
- * proof by delivery inside the guardian, never `navigator.onLine`, which
- * s.6.271 declared unsalvageable on iOS in standalone.
- *
- * NO IMPERATIVE IN ANY PHRASE, and the reason is measured: Q-LUCERNA-5=A
- * keeps the touch area OFF until CS-5.6, so today `Da controllare` has no
- * door behind it. Asking for a gesture that leads nowhere teaches the person
- * that the messages of this app are noise, which is the illness 14.5 p.4
- * names. The label itself is prescribed verbatim by 14.5 p.1 and is a NOUN,
- * never a command.
- *
- * PLURAL AGREEMENT is phrase composition and NOT value formatting: the
- * module still receives the count already resolved and never formats a date
- * or a time. `1 registrazione` instead of `1 registrazioni` costs nothing,
- * and a wrong plural reads as carelessness to the person it addresses.
+ * THE REFERENT OF THE COUNT LIVES IN THE PHRASE (Q-OBLO-1=A): `N` counts
+ * outbox ELEMENTS, one gesture each, and the noun says registrations.
+ * PLURAL AGREEMENT is phrase composition, not value formatting.
  * ============================================================ */
 
-/**
- * The three states of the indicator. The surface imports these instead of
- * typing literals, so a rename cannot drift between copy and component.
- */
+/** The facts the indicator can say. The surface imports, never types. */
 export const STATI_CODA = Object.freeze({
-  QUIETE: 'quiete',
-  DA_INVIARE: 'da_inviare',
-  DA_CONTROLLARE: 'da_controllare',
+  RIMASTE: 'rimaste',
+  MINI: 'mini',
 });
 
-/** Quiet state -- 14.5 p.1 asks for a DISCREET sign, so there is no line 2. */
-export const INDICATORE_QUIETE_ETICHETTA = 'Tutto inviato';
-
-/**
- * 14.5 p.7: it states what happens by itself and what is up to the person.
- * It asserts nothing about the connection -- that fact now has its own
- * phrase, appended and never substituted (Q-LESENA-3=A).
- */
-export const INDICATORE_DA_INVIARE_RASSICURAZIONE =
-  'Sono al sicuro sul telefono e si inviano da sole. Non devi fare niente.';
-
-/**
- * The one state that would ask for hands, saying so WITHOUT asking, because
- * the door opens only at CS-5.6. Second sentence taken verbatim from
- * AVVISO_CONFLITTO_CHIUSURA: a formula already ratified, not a new one.
- */
-export const INDICATORE_DA_CONTROLLARE_RASSICURAZIONE =
-  'Sono al sicuro sul telefono, ma non partono da sole. Non devi fare niente adesso.';
-
-/* ------------------------------------------------------------
- * SENTINEL_QLESENA_COPY
- * The connection phrases (Q-LESENA-4=D). Spec :1130 is load-bearing here:
- * being offline is NOT an error and must not look like one -- no red, the
- * app works normally, and if it frightens, the elderly person stops
- * registering. Each phrase names the fact and, in the same breath, says
- * what it costs.
- *
- * THE THIRD ONE CARRIES THE CLINICAL CLAUSE. Its second half says the
- * connection is NOT the reason. Without it the person waits for the
- * connection to come back for a delivery that would not happen anyway --
- * M2 on the surface, which is exactly what Q-ZAGARA-7=A refuses. The
- * adverb `Anche` marks it as a SEPARATE fact (Q-OGIVA-7=A).
- *
- * NO PIN GUARDS THE CAUSAL CONTENT of a phrase: I6, I8 and I9 watch
- * jargon, imperatives and M3. A text that lied about the WHY would pass
- * every gate. That is why it is read, not merely tested.
- * ------------------------------------------------------------ */
-
-/** Quiet plus offline: the fact, and why it costs nothing. */
-export const INDICATORE_QUIETE_SENZA_COLLEGAMENTO =
-  'Il telefono \u00e8 senza collegamento, ma non \u00e8 rimasto niente da inviare.';
-
-/** Pending plus offline: the fact, and why nothing is moving. */
-export const INDICATORE_DA_INVIARE_SENZA_COLLEGAMENTO =
-  'Il telefono \u00e8 senza collegamento: per questo non sono ancora partite.';
-
-/** Parked plus offline: the fact, and the clause that it is NOT the cause. */
-export const INDICATORE_DA_CONTROLLARE_SENZA_COLLEGAMENTO =
-  'Anche il telefono \u00e8 senza collegamento, ma non \u00e8 questo il motivo.';
-
-/**
- * SENTINEL_QLESENA_APPEND
- * ONE composition rule for all three states (Q-LESENA-3=A): the phrase is
- * APPENDED and never substitutes. On `QUIETE` the base is `null`, so the
- * new phrase stands alone -- same rule, no special case.
- *
- * Substituting would drop a clinically load-bearing sentence: on
- * `DA_INVIARE` it is `Sono al sicuro sul telefono`, and the person with
- * registrations waiting and no connection is the one who most needs it.
- *
- * @param {string|null} base
- * @param {boolean} offline
- * @param {string} frase
- * @returns {string|null}
- */
-function appendiCollegamento(base, offline, frase) {
-  if (!offline) return base;
-  return base === null ? frase : base + ' ' + frase;
-}
+/** Line 2 under the left registrations: what does NOT happen by itself, and where they are. */
+export const INDICATORE_RIMASTE_RIGA = 'Non partono da sole: le trovi in cima a Oggi.';
 
 /**
  * @param {number} n
@@ -334,61 +242,191 @@ function registrazioni(n) {
   return n === 1 ? '1 registrazione' : `${n} registrazioni`;
 }
 
+/** 'HH:MM' of an epoch ms, on the phone's wall clock. */
+function oraDi(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** 'GG/MM' of an epoch ms, on the phone's wall clock. */
+function giornoDi(ms) {
+  const d = new Date(ms);
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** The Mini that did not answer, with the hour of its last answer when known. */
+export function testoMiniNonRisponde(ultimaRispostaMs) {
+  return Number.isFinite(ultimaRispostaMs) && ultimaRispostaMs > 0
+    ? `Il Mini non risponde, ultima risposta alle ${oraDi(ultimaRispostaMs)}.`
+    : 'Il Mini non risponde.';
+}
+
 /**
- * Compose the indicator phrase for ONE state.
- *
- * TOTALITY IS DELIBERATE, on the precedent of `testoAvvisoConflitto`: an
- * unknown state, or a count that is not a positive integer where a count is
- * required, returns `null` instead of a sentence with a hole in it. A
- * numbered state at zero is a contradiction and not an edge case: with the
- * queue empty the state IS the quiet one.
- *
- * The PRECEDENCE between states is NOT decided here -- Q-LUCERNA-5=A puts it
- * in the component, in a single seat. This function is told which state to
- * dress, and dresses it.
+ * Compose the indicator. TOTAL: `null` when there is nothing to say, never a
+ * sentence with a hole in it.
  *
  * @param {object} [arg]
- * @param {string} [arg.stato]  one of the values of `STATI_CODA`
- * @param {number} [arg.n]      element count; ignored by `QUIETE`
+ * @param {number} [arg.rimaste]  elements left on the phone (pending + parked)
  * @param {boolean|null} [arg.senzaCollegamento]  read with STRICT `=== true`
- *   (Q-OGIVA-8=A): a truthy non-boolean is not a measure, and `null` means
- *   NOT YET KNOWN, which must not append anything.
- * @returns {{etichetta: string, rassicurazione: string|null}|null}
+ *   (Q-OGIVA-8=A): `null` means NOT YET KNOWN and says nothing
+ * @param {number|null} [arg.ultimaRispostaMs]
+ * @returns {{stato: string, etichetta: string, righe: string[]}|null}
  */
 export function testoIndicatoreCoda(arg = {}) {
-  const { stato, n, senzaCollegamento } = arg || {};
-  const offline = senzaCollegamento === true;
-  if (stato === STATI_CODA.QUIETE) {
+  const { rimaste, senzaCollegamento, ultimaRispostaMs } = arg || {};
+  const mini = senzaCollegamento === true ? testoMiniNonRisponde(ultimaRispostaMs) : null;
+  if (Number.isInteger(rimaste) && rimaste > 0) {
     return Object.freeze({
-      etichetta: INDICATORE_QUIETE_ETICHETTA,
-      rassicurazione: appendiCollegamento(
-        null,
-        offline,
-        INDICATORE_QUIETE_SENZA_COLLEGAMENTO,
-      ),
+      stato: STATI_CODA.RIMASTE,
+      etichetta: `Rimaste sul telefono: ${registrazioni(rimaste)}`,
+      righe: Object.freeze(mini ? [INDICATORE_RIMASTE_RIGA, mini] : [INDICATORE_RIMASTE_RIGA]),
     });
   }
-  if (!Number.isInteger(n) || n < 1) return null;
-  if (stato === STATI_CODA.DA_INVIARE) {
-    return Object.freeze({
-      etichetta: `Da inviare: ${registrazioni(n)}`,
-      rassicurazione: appendiCollegamento(
-        INDICATORE_DA_INVIARE_RASSICURAZIONE,
-        offline,
-        INDICATORE_DA_INVIARE_SENZA_COLLEGAMENTO,
-      ),
-    });
+  if (mini) {
+    return Object.freeze({ stato: STATI_CODA.MINI, etichetta: mini, righe: Object.freeze([]) });
   }
-  if (stato === STATI_CODA.DA_CONTROLLARE) {
-    return Object.freeze({
-      etichetta: `Da controllare: ${registrazioni(n)}`,
-      rassicurazione: appendiCollegamento(
-        INDICATORE_DA_CONTROLLARE_RASSICURAZIONE,
-        offline,
-        INDICATORE_DA_CONTROLLARE_SENZA_COLLEGAMENTO,
-      ),
-    });
+  return null;
+}
+
+/* ============================================================
+ * Esiti della registrazione -- S2a, texts of decision 8 (2026-12-20,
+ * table 2.6 of F1, and 4.2 A of the stop of 2026-12-20).
+ * SENTINEL_S2A_ESITI_TESTI
+ * ------------------------------------------------------------
+ * "Non registrata" speaks of the REGISTRATION, never of the dose: the M3
+ * clause at the top of this file holds here too. Each phrase says what
+ * happens by itself and what is up to the person.
+ * ============================================================ */
+
+export const ESITO_IN_CORSO = 'Registrazione in corso\u2026';
+export const ESITO_NON_REGISTRATA = 'Non registrata';
+export const ESITO_DA_VERIFICARE = 'Da verificare';
+export const ESITO_REGISTRA_CON_ORA = "Registra con l'ora";
+
+const RIGA_OFFLINE =
+  "Il telefono \u00e8 senza rete e la registrazione non \u00e8 partita. Quando torna la rete, registrala con l'ora in cui l'hai presa.";
+const RIGA_MINI_NON_RISULTA =
+  "Per il Mini questa dose non risulta registrata. Registrala con l'ora in cui l'hai presa.";
+const RIGA_NON_PARTITA = 'La registrazione non \u00e8 partita perch\u00e9 il Mini non rispondeva.';
+const RIGA_ASSENTE = 'Il Mini non trova questo farmaco o questa dose.';
+const RIGA_ACCESSO = 'Il Mini non riconosce pi\u00f9 questo telefono: serve un nuovo accesso.';
+const RIGA_ALTRO = 'Il Mini non ha accettato questa registrazione.';
+const RIGA_APERTA =
+  'Il Mini non ha ancora risposto a questa registrazione. Non so se \u00e8 arrivata: lo controllo da solo appena risponde. Non serve registrarla di nuovo.';
+const RIGA_RETE =
+  'Il telefono sembra senza rete. Non so se la registrazione \u00e8 arrivata al Mini: lo controllo da solo appena torna la rete. Non serve registrarla di nuovo.';
+const RIGA_TAILSCALE = 'Se usi Tailscale, controlla che sia acceso e autorizzato su questo telefono.';
+
+const STATO_MINI = Object.freeze({
+  presa: 'gi\u00e0 presa',
+  saltata: 'gi\u00e0 segnata come saltata',
+  sospesa: 'gi\u00e0 segnata come sospesa',
+});
+
+/** 'HH:MM' from an ISO date-time or 'HH:MM', or null. */
+function oraDaTesto(valore) {
+  if (typeof valore !== 'string') return null;
+  const m = /(?:^|T)(\d{2}):(\d{2})/.exec(valore);
+  return m === null ? null : `${m[1]}:${m[2]}`;
+}
+
+function rigaDaVerificareMini(e) {
+  const quando = e.ultima_risposta_ms;
+  const base = Number.isFinite(quando) && quando > 0
+    ? `Il Mini non risponde (ultima risposta alle ${oraDi(quando)} del ${giornoDi(quando)}). Non so se la registrazione \u00e8 arrivata: lo controllo da solo appena risponde. Non serve registrarla di nuovo.`
+    : 'Il Mini non risponde. Non so se la registrazione \u00e8 arrivata: lo controllo da solo appena risponde. Non serve registrarla di nuovo.';
+  return e.tailscale === true ? `${base} ${RIGA_TAILSCALE}` : base;
+}
+
+function rigaChiusa(e) {
+  const stato = STATO_MINI[e.stato_mini];
+  if (!stato) return RIGA_ALTRO;
+  const ora = e.stato_mini === 'presa' ? oraDaTesto(e.ora_mini) : null;
+  return ora ? `Per il Mini questa dose risulta ${stato} alle ${ora}.` : `Per il Mini questa dose risulta ${stato}.`;
+}
+
+/**
+ * The two lines of an outcome, for its card. TOTAL: `null` for a record
+ * that is not an outcome.
+ * @param {object|null|undefined} e
+ * @returns {{etichetta: string, riga: string|null}|null}
+ */
+export function testoEsitoRegistrazione(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (e.esito === 'in_corso') return Object.freeze({ etichetta: ESITO_IN_CORSO, riga: null });
+  if (e.esito === 'da_verificare') {
+    const riga = e.causa === 'aperta' ? RIGA_APERTA : e.causa === 'rete' ? RIGA_RETE : rigaDaVerificareMini(e);
+    return Object.freeze({ etichetta: ESITO_DA_VERIFICARE, riga });
   }
+  if (e.esito === 'non_registrata' || e.esito === 'rifiutata') {
+    let riga;
+    if (e.causa === 'chiusa') riga = rigaChiusa(e);
+    else if (e.causa === 'offline') riga = RIGA_OFFLINE;
+    else if (e.causa === 'non_partita') riga = RIGA_NON_PARTITA;
+    else if (e.causa === 'mini') riga = RIGA_MINI_NON_RISULTA;
+    else if (e.causa === 'assente') riga = RIGA_ASSENTE;
+    else if (e.causa === 'accesso') riga = RIGA_ACCESSO;
+    else riga = RIGA_ALTRO;
+    return Object.freeze({ etichetta: ESITO_NON_REGISTRATA, riga });
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------
+ * The registrations left on the phone (S2a, choice 4 A and point 2 A).
+ * ------------------------------------------------------------ */
+
+export const RIMASTE_INVIA = 'Invia adesso';
+export const RIMASTE_ELIMINA = 'Elimina';
+export const RIMASTE_CONFERMA_TITOLO = 'Eliminare questa registrazione?';
+export const RIMASTE_NON_SI_INVIA =
+  'Non si invia: un annullamento rimasto potrebbe togliere una registrazione pi\u00f9 recente. Se serve, rifallo dalla card.';
+export const RIMASTE_CAMBIATA = 'Non inviata: per il Mini questa dose \u00e8 cambiata dopo.';
+
+const GESTI = Object.freeze({
+  presa: 'presa',
+  salta: 'saltata',
+  sospendi: 'sospesa',
+  recupero: 'recupero',
+  ripristina: 'ripristino',
+  annullaUltima: 'annullamento',
+  annullaAssunzione: 'annullamento',
+});
+
+/**
+ * The facts line of one left registration. TOTAL: `null` when a fact is
+ * missing, never a line with a hole in it.
+ * @param {{farmacoNome?: string, doseNumero?: number, dataLabel?: string, op?: string, oraLabel?: string}} f
+ */
+export function testoRimasta(f = {}) {
+  const { farmacoNome, doseNumero, dataLabel, op, oraLabel } = f || {};
+  const gesto = GESTI[op];
+  if (!testoPresente(farmacoNome) || !testoPresente(dataLabel) || !testoPresente(oraLabel)) return null;
+  if (!Number.isInteger(doseNumero) || doseNumero < 1 || !gesto) return null;
+  return `${farmacoNome}, dose ${doseNumero} del ${dataLabel}: ${gesto} alle ${oraLabel}`;
+}
+
+/** The confirmation of "Elimina" for a presa, with its frozen time. */
+export function testoConfermaEliminaPresa({ oraLabel, dataLabel } = {}) {
+  if (!testoPresente(oraLabel) || !testoPresente(dataLabel)) return null;
+  return `La presa delle ${oraLabel} del ${dataLabel} non sar\u00e0 registrata sul Mini.`;
+}
+
+/** The line a left registration shows after "Invia adesso". */
+export function testoEsitoRimasta(r) {
+  if (!r || typeof r !== 'object') return null;
+  if (r.esito === 'non_inviata' && r.motivo === 'cambiata') return RIMASTE_CAMBIATA;
+  if (r.esito === 'non_inviata' && r.motivo === 'chiusa') {
+    const stato = STATO_MINI[r.stato_mini];
+    if (!stato) return RIMASTE_CAMBIATA;
+    const ora = r.stato_mini === 'presa' ? oraDaTesto(r.ora_mini) : null;
+    return ora
+      ? `Non inviata: per il Mini questa dose risulta ${stato} alle ${ora}.`
+      : `Non inviata: per il Mini questa dose risulta ${stato}.`;
+  }
+  if (r.esito === 'non_risponde') return testoMiniNonRisponde(r.ultimaRispostaMs);
+  if (r.esito === 'non_inviabile') return RIMASTE_NON_SI_INVIA;
+  if (r.esito === 'rifiutata') return RIGA_ALTRO;
   return null;
 }
 

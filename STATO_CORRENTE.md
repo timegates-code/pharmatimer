@@ -3,19 +3,22 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- il fermo visibile, parte 1, 2026-11-14
-Il riavvio dei servizi al deploy: scelte 1 A e 2 A della F1 del 13/11,
-decisione delle 21:41. Codice e test sullo Studio: niente deploy ne Mini.
-- Il passo 6 di `deploy-mini.sh` lancia `deploy/riavvia_agenti.py` con
-  `AGENTI`. I plist di git si controllano prima di toccare, poi si
-  installano; a plist invariato `kickstart -k` per l'API e nessun comando
-  per la passata; a plist cambiato, o ad agente scaricato, bootout a
-  passata finita e bootstrap fino a 10 volte. Poi la verifica: l'API con
-  un pid nuovo, una passata partita dopo il riavvio e uscita con 0. Il
-  rapporto dice ogni SCARICATO col comando; SIGHUP e SIGINT ignorati.
-- Chiude i casi a-f della 1.2 della F1. Nessuna voce chiusa o aperta.
-- D1 porta questo commit con le parti 2-4 di `b6f8a6c` e la S2 (decisione
-  5 del 12/11), e li si prova: il launchctl vero, il kickstart, la passata.
+## Ultima sessione -- S2a, la registrazione col Mini irraggiungibile
+2026-12-20. Decisione 1 e vincoli della 11 (2 e 3 misurate a F1); scelte
+1, 3, 4, 7 e 8 A di F1, fermata 1 e fermata 2 A. Niente deploy ne Mini.
+- La registrazione va in linea: niente coda, niente invio da solo. Se
+  fallisce, rilettura della dose e sonda (captive.apple.com); esito per
+  dose: non registrata (mai partita, o lo dice il Mini), rifiutata, da
+  verificare. Mai "non registrata" a richiesta aperta o entro W + 60 s.
+- Card bloccata (niente PRESA, Altro, recupero, timer, promemoria del
+  worker) se da verificare e, per una presa, non registrata o rifiutata;
+  "Registra con l'ora" rifa la presa con ora e giorno del tocco.
+- Le rimaste della coda vecchia in cima a Oggi: "Invia adesso" solo per le
+  aggiunte, dopo rilettura; annullamenti e recuperi solo "Elimina".
+- S2b (condizione 5, decisioni 3 e 5; scelte 2, 5 e 6) in sessione sua,
+  prima di D1. Mostra anche gli esiti delle dosi uscite dal piano: S2a non
+  li toglie, deviazione da F1 2.1 per M2 (fermata 2 A del 20/12).
+  D1 porta `167b580`, le parti 2-4 di `b6f8a6c`, S2a e S2b.
 - Prima di D1, a Roberto: account e controllo nel monitor, e la riga
   `MONITOR_URL=https://...` nel `.env.dev` del Mini, mai nel repo.
 
@@ -61,12 +64,13 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
   dedotto da MDN browser-compat-data: sul telefono, senza codice nel repo.
 
 ### Impegni ereditati ancora vivi
-- [aperta] **`durabilita-outbox` -- M2.** Da misurare se la coda di uscita
-  eredita la fragilita del flag IndexedDB su WebKit mobile (`db.js` :245-250).
 - [aperta] **`guardia-demo-apimode` -- M1+M3.** La deviazione `s.6.251`
   nomina sedi diverse da quelle della propria sorgente. Rilievo di MISURA.
 
 ### Minori, aperti e non urgenti
+- [aperta] **Il gate vicino ai 600 s di un comando di Claude Code** (dec. 4
+  del 14/11). A HEAD `167b580` 515 s il 20/12; mutazioni 442,4 s il 13/11,
+  468,6 e 460,4 il 14/11, 428,7 e 464,1 il 20/12; CI da 16m32s a 18m6s.
 - [aperta] `/api/health` risponde `"version":"0.1.0"` anche a `0.7.7`: il
   campo e cablato nel router.
 - [aperta] Tre riaperture della PWA non hanno raggiunto il Mini, la quarta si.

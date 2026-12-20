@@ -29,13 +29,21 @@ import {
   PLAN_DAYS_AFTER,
   PLAN_TOTAL_DAYS,
   GET_FARMACI_SOLO_ATTIVI,
-  // SENTINEL_QOCT_IMPORT_THROTTLE
-  DRAIN_THROTTLE_MS,
+  // SENTINEL_S2A_IMPORT_THROTTLE
+  RILETTURA_THROTTLE_MS,
 } from '../domain/constants.js';
 import { selectToday, selectProfiloById } from './selectors.js';
 import { commitApplyResult } from './applyHelper.js';
 // SENTINEL_QTIRANTE_IMPORT_ACTIONS
 import { raccogliCoda } from './coda.js';
+// SENTINEL_S2A_IMPORT_ACTIONS
+import { creaGestoreEsiti } from './esiti.js';
+import {
+  ESITI,
+  CAUSE,
+  chiaveEsito,
+  bloccaCard,
+} from '../domain/esitoRegistrazione.js';
 import { rescheduleAllNotifications } from '../services/notifications.js';
 
 // ------------------------------------------------------------
@@ -277,118 +285,175 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   }
 
 
-  // SENTINEL_QOCT_DRAIN_THUNK
-  // Q-QSEPT-3=A / Q-QSEPT-5=A / Q-QSEPT-7=A -- trigger-driven drain
-  // (Spec 14.2, triggers 1..4). Called from the tail of init() and from
-  // the three event handlers in AppContext.
+  // ----------------------------------------------------------
+  // S2a -- the outcomes of the registrations, and the reread
+  // ----------------------------------------------------------
+  // SENTINEL_S2A_RILETTURA_THUNK
+  // Decision 1 of 2026-11-12: nothing is sent later by itself. The
+  // triggers that used to drain the queue (init, tick, foreground, online)
+  // now only REREAD: the doses with an open outcome are classified again
+  // against the Mini, and the plan is rebuilt from the Mini when it answers
+  // again. The doses whose gesture is still on its way in this session are
+  // left to the write path. Throttled at RILETTURA_THROTTLE_MS.
   //
-  // Throttled at DRAIN_THROTTLE_MS. The throttle deliberately does NOT
-  // cover the write-path drain, which lives inside the guardian and must
-  // stay immediate (Spec 14.2.5): the two lines of Spec are compatible
-  // only this way.
-  //
-  // NEVER throws, in ANY branch. It is awaited inside the try of init(),
-  // so an escaping rejection would dispatch INIT_ERROR over an already
-  // emitted INIT_SUCCESS -- a delivery hiccup turned into a broken boot.
-  // The queue is intact by construction (Spec 14.3): nothing is lost,
-  // the next trigger retries.
-  let lastDrainAt = 0;
+  // NEVER throws, in ANY branch: it is awaited inside the try of init(),
+  // where an escaping rejection would dispatch INIT_ERROR over INIT_SUCCESS.
+  const esiti = creaGestoreEsiti({ dispatch, repo });
+  let ultimaRilettura = 0;
+  let ascoltoAttivo = false;
 
-  // SENTINEL_QTARGA_CONTA_SICURO
-  // Q-TARGA-2=B / Q-TARGA-3=A -- guarded read of the notice count.
-  //
-  // The guard is NOT prudence, it is MEASURED: getRepository() returns a
-  // bare LocalRepository when the API flag is off (index.js :53-59), and
-  // that class carries no `contaAvvisi`. A naked call would throw a
-  // TypeError inside a thunk whose contract is NEVER throws, in ANY
-  // branch -- and an escaping rejection here dispatches INIT_ERROR over an
-  // already emitted INIT_SUCCESS, turning a delivery hiccup into a broken
-  // boot. That is M2, not a robustness nicety.
-  //
-  // Absence degrades to 0 BEFORE and 0 AFTER, so the predicate below falls
-  // back exactly to the pre-repair behaviour instead of misfiring. A
-  // future async variant degrades the same way: a Promise is not a number.
-  function contaAvvisiSicuro() {
+  function daRileggere(e) {
+    return bloccaCard(e) && !esiti.inVolo(e.chiave);
+  }
+
+  async function rileggiEsiti({ forza = false } = {}) {
     try {
-      const n = repo.contaAvvisi?.();
-      return typeof n === 'number' ? n : 0;
+      const adesso = Date.now();
+      if (!forza && adesso - ultimaRilettura < RILETTURA_THROTTLE_MS) return;
+      ultimaRilettura = adesso;
+      const aperti = Object.values(esiti.tutti()).filter(daRileggere);
+      const latch = getState().senzaCollegamento === true;
+      if (aperti.length === 0 && !latch) return;
+      let risposto = false;
+      if (aperti.length > 0 && typeof repo.rileggiEsiti === 'function') {
+        const r = await repo.rileggiEsiti(aperti);
+        if (r) {
+          esiti.rimuovi(r.registrate);
+          esiti.imposta(r.esiti);
+          risposto = r.risposto === true;
+        }
+      }
+      if (latch || risposto) {
+        try {
+          await rebuildPlan();
+        } catch {
+          // advisory only
+        }
+      }
+      await raccogliCoda({ dispatch, repo });
     } catch {
-      return 0;
+      // never throws
     }
   }
 
-  async function drainOutbox() {
-    const now = Date.now();
-    // Stamped BEFORE the pass, not after: a pass that takes long must not
-    // let the next trigger start a second one. Overlap is guarded again on
-    // the repository side (Q-QSEPT-3=A); two guards here are cheap.
-    if (now - lastDrainAt < DRAIN_THROTTLE_MS) return 0;
-    lastDrainAt = now;
+  // The late end of a request that outlived W (SyncRepository,
+  // SENTINEL_S2A_RICHIESTA_APERTA). Subscribed once, at the first init.
+  function ascoltaEsitiTardivi() {
+    if (ascoltoAttivo || typeof repo.ascoltaEsiti !== 'function') return;
+    ascoltoAttivo = true;
+    repo.ascoltaEsiti((evento) => {
+      if (!evento || typeof evento.chiave !== 'string') return;
+      if (evento.tipo === 'registrata') {
+        esiti.rimuovi([evento.chiave]);
+        void rebuildPlan().catch(() => {});
+        void raccogliCoda({ dispatch, repo });
+        return;
+      }
+      if (evento.tipo === 'rifiutata') {
+        const e = esiti.tutti()[evento.chiave];
+        if (e) esiti.imposta([{ ...e, esito: ESITI.RIFIUTATA, causa: evento.causa }]);
+        void rileggiEsiti({ forza: true });
+      }
+      // 'chiusa': rule 4.1 B, the next reread decides after the margin.
+    });
+  }
 
-    // Read AFTER the throttle gate, so a throttled call pays no store
-    // scan; and BEFORE the pass, because the pass is what writes.
-    const avvisiPrima = contaAvvisiSicuro();
-
-    let delivered = 0;
+  /** The elements left by the old queue, for the list at the top of Oggi. */
+  async function caricaRimaste() {
     try {
-      delivered = await repo.drainOutbox();
+      const lista =
+        typeof repo.elencaRimaste === 'function' ? await repo.elencaRimaste() : [];
+      dispatch({ type: 'SET_RIMASTE', payload: Array.isArray(lista) ? lista : [] });
+      return lista;
     } catch {
-      // SENTINEL_QTIRANTE_RACCOLTA_CATCH
-      // The NOTICE count is deliberately NOT consulted here: on an already
-      // degraded path no new call is added (perimeter declared at
-      // par.22.198-quatersexagies). The QUEUE count is a different matter
-      // and IS collected (Q-TIRANTE-4=A): a pass that parked elements and
-      // then rejected has changed `parked`, and leaving that unread paints
-      // an empty parking lot over occupied slots, which is M2. The
-      // collector never throws and dispatches nothing when it cannot read.
-      await raccogliCoda({ dispatch, repo });
-      return 0;
+      // the last known list stands: stale, never false
+      return null;
     }
-    const avvisiDopo = contaAvvisiSicuro();
+  }
 
-    // SENTINEL_QTIRANTE_RACCOLTA_THUNK
-    // Q-RINTOCCO-3=A. The pass has just mutated the queue, so the parking
-    // lot is read HERE and not inside `_drainOutbox` (Q-RINTOCCO-1=A): a
-    // pass is one of the queue's mutators, not the queue's state, and the
-    // day Riprova / Elimina of 14.5.3 move `parked` outside a pass an
-    // observer seated in the mutator would go blind in silence (voce 220).
+  /**
+   * "Invia adesso", on the person's tap only (choice 4 A, point 2 A). NEVER
+   * throws: returns the outcome the list shows.
+   */
+  async function inviaRimasta(id) {
+    let esito;
+    try {
+      esito = await repo.inviaRimasta(id);
+    } catch {
+      esito = { esito: 'errore' };
+    }
+    await caricaRimaste();
     await raccogliCoda({ dispatch, repo });
-
-    // SENTINEL_QTARGA_PREDICATO
-    // Q-LEVA-2=A. Spec 14.3 :1115 puts the plan-window reread FIRST among
-    // the three acts of the Chiusura del giro, and prescribes it `a coda
-    // percorsa` -- with NO condition on what was delivered. On the trigger
-    // path `delivered === 0` conflates FIVE routes (empty queue, failed
-    // local read, no progress, halted, broken Dexie), where an empty queue
-    // is the normal case and a dropped element is the EXPOSED one: that
-    // gate alone missed exactly the case that matters. A notice is written
-    // in ONE of the three 409 outcomes (s.6.273) and that outcome IS the
-    // drop, so the count across the pass is an EXACT discriminant and not
-    // a heuristic.
-    //
-    // Unconditional was rejected: DRAIN_THROTTLE_MS is 60_000, so it would
-    // mean 1440 plan rebuilds a day at an empty queue. The narrowing costs
-    // nothing clinically, because at an empty queue `touched` is empty and
-    // there is nothing stale to realign.
-    //
-    // RESIDUE, declared and not hidden: a count has a window. If the person
-    // clears a notice with `Ho letto` while the drop writes one, the delta
-    // can come out null. M1 stays covered -- the mirror is already
-    // realigned inside `_drainOutbox` in a SINGLE seat, and the targa makes
-    // the server dedupe -- so the residue is plan staleness in React until
-    // the next trigger, never a double dose.
-    if (delivered > 0 || avvisiDopo > avvisiPrima) {
-      // Q-QSEPT-7=A: a trigger drain has no `logs` in hand, so the mirror
-      // is realigned by rebuilding the plan. ADVISORY, like
-      // _refreshTouchedWindow: its failure can never fail a touch that is
-      // already annotated.
+    esiti.risalva();
+    if (esito && (esito.esito === 'inviata' || esito.esito === 'rifiutata')) {
       try {
         await rebuildPlan();
       } catch {
         // advisory only
       }
     }
-    return delivered;
+    return esito ?? { esito: 'errore' };
+  }
+
+  /**
+   * "Elimina", after the confirmation (choice 4 A, point 3 A). A presa
+   * leaves its dose classified with a reread: registered, "non registrata"
+   * with "Registra con l'ora", or "da verificare" -- never "da prendere".
+   */
+  async function eliminaRimasta(id) {
+    let el = null;
+    try {
+      el = await repo.eliminaRimasta(id);
+    } catch {
+      return { ok: false };
+    }
+    await caricaRimaste();
+    await raccogliCoda({ dispatch, repo });
+    const riga = el && Array.isArray(el.logs) ? el.logs[0] : null;
+    if (el && el.op === 'presa' && riga && riga.stato === 'presa') {
+      // SENTINEL_S2A_ELIMINA_PRESA
+      // The element may have reached the Mini with its answer lost: it is
+      // treated as a request that LEFT at the tap, long before this release
+      // stopped the queue, so only the Mini says what the dose is.
+      const inviata = Date.parse(el.created_at);
+      const rec = {
+        chiave: chiaveEsito(riga),
+        farmaco_id: riga.farmaco_id,
+        data: riga.data,
+        dose_numero: riga.dose_numero,
+        esito: ESITI.DA_VERIFICARE,
+        causa: CAUSE.MINI,
+        op: 'presa',
+        presa: true,
+        ora_tocco: riga.ora_effettiva ?? null,
+        inviata_ms: Number.isFinite(inviata) ? inviata : 0,
+        bersaglio: { stato: 'presa' },
+        ultima_risposta_ms: null,
+        tailscale: false,
+        stato_mini: null,
+        ora_mini: null,
+        quando_ms: Date.now(),
+      };
+      esiti.imposta([rec]);
+      const r =
+        typeof repo.rileggiEsiti === 'function' ? await repo.rileggiEsiti([rec]) : null;
+      if (r) {
+        esiti.rimuovi(r.registrate);
+        esiti.imposta(r.esiti);
+      }
+    }
+    esiti.risalva();
+    try {
+      await rebuildPlan();
+    } catch {
+      // advisory only
+    }
+    return { ok: true };
+  }
+
+  /** "Ho letto": an outcome that does not block its card goes away. */
+  function hoLetto(chiave) {
+    esiti.rimuovi([chiave]);
   }
 
   // ----------------------------------------------------------
@@ -411,6 +476,13 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // of leaving init() without SUCCESS and without FAILED -- the app
       // frozen on `idle`, where the person cannot register at all: M2.
       await raccogliCoda({ dispatch, repo });
+      // SENTINEL_S2A_INIT_ESITI
+      // S2a: the outcomes of the previous session, and the elements left by
+      // the old queue, before the plan: a card never opens as "da prendere"
+      // over an outcome that blocks it.
+      esiti.carica();
+      await caricaRimaste();
+      ascoltaEsitiTardivi();
 
       const [profili, farmaci, orari, allSettings] = await Promise.all([
         repo.getProfili(),
@@ -511,13 +583,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // successful boot. No-op if notifiche_attive !== 1.
       maybeReschedule(getState());
 
-      // SENTINEL_QOCT_INIT_DRAIN
-      // Spec 14.2.1 -- trigger 1: init with a residual queue drains at
-      // boot. Reached offline too, because init() succeeds by
-      // construction (Spec 14.4.6: Profili and Impostazioni are local,
-      // the three server-backed reads fall back to the mirror); there the
-      // pass is suppressed inside the guardian by navigator.onLine.
-      await drainOutbox();
+      // SENTINEL_S2A_INIT_RILETTURA
+      // S2a: the opening rereads the outcomes left open (a request of the
+      // previous session counts as one that LEFT, rule 4.1 B). Nothing is
+      // sent: the old queue does not drain any more.
+      await rileggiEsiti({ forza: true });
 
       // Client of the reminder channel, step 2: the renewal at the opening.
       // Not awaited: it never rejects, and whoever awaits init() (the reset
@@ -588,6 +658,25 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // apply* thunks — optimistic via commitApplyResult
   // ----------------------------------------------------------
 
+  // SENTINEL_S2A_GESTO
+  // S2a: every gesture goes through here. Its card shows the outcome, and
+  // after a registration that did not go through the plan is rebuilt from
+  // the Mini: a dose registered before the failure shows the Mini again.
+  async function applica(args, chiaveGesto) {
+    const result = await commitApplyResult({
+      dispatch, getState, repo, esiti, chiaveGesto,
+      ...args,
+    });
+    if (result && result.ricostruisci) {
+      try {
+        await rebuildPlan();
+      } catch {
+        // advisory only
+      }
+    }
+    return result;
+  }
+
   async function presa(entryKey, override = undefined) {
     const { dateStr, hhmm } = resolveNow(getState());
     const input = {
@@ -595,12 +684,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       dataEffettiva: override?.dataEffettiva ?? dateStr,
       oraEffettiva: override?.oraEffettiva ?? hhmm,
     };
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applyAssunzione(plan, input),
       op: 'presa',
       pushPresoKey: entryKey,
-    });
+    }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.1
     return result;
   }
@@ -608,41 +696,37 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   async function salta(entryKey, override = undefined) {
     // override reserved for API symmetry; applySalto does not consume it today.
     void override;
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applySalto(plan, entryKey),
       op: 'salta',
-    });
+    }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.2
     return result;
   }
 
   async function sospendi(entryKey) {
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applySospensione(plan, entryKey),
       op: 'sospendi',
-    });
+    }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.3
     return result;
   }
 
   async function recupero(entryKey, minuti) {
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applyRecupero(plan, entryKey, minuti),
       op: 'recupero',
-    });
+    }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.4
     return result;
   }
 
   async function ripristina(entryKey, to) {
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applyRipristino(plan, entryKey, to),
       op: 'ripristina',
-    });
+    }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.5
     return result;
   }
@@ -662,12 +746,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       return { ok: false };
     }
     const entryKey = stack[stack.length - 1];
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey),
       op: 'annullaUltima',
       popPresoKey: true,
-    });
+    }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.6
     return result;
   }
@@ -686,11 +769,10 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
    * consumers read state.error.code to surface the banner.
    */
   async function annullaAssunzione(entryKey) {
-    const result = await commitApplyResult({
-      dispatch, getState, repo,
+    const result = await applica({
       domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey),
       op: 'annullaAssunzione',
-    });
+    }, entryKey);
     if (result.ok) {
       dispatch({ type: 'REMOVE_PRESO_KEY', payload: entryKey });
     }
@@ -1412,6 +1494,8 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // Defensive prompt clear before re-init (any open prompt is now
       // semantically stale — its entryKey no longer resolves).
       dispatch({ type: 'DISMISS_PROMPT' });
+      // S2a: the outcomes go with the data they were about.
+      esiti.sostituisci({});
       await init();
       return { ok: true };
     } catch (err) {
@@ -1431,8 +1515,12 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   return {
     init,
     rebuildPlan,
-    // SENTINEL_QOCT_BAG
-    drainOutbox,
+    // SENTINEL_S2A_BAG
+    rileggiEsiti,
+    caricaRimaste,
+    inviaRimasta,
+    eliminaRimasta,
+    hoLetto,
     // Client of the reminder channel, step 2.
     rinnovaCanale,
     accendiCanale,

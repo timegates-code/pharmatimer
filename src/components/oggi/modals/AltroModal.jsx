@@ -42,7 +42,15 @@ const LABEL_ID = 'altro-modal-title';
  *   onSetTime: (entry: import('../../../domain/types.js').PlanEntry, hhmm: string) => void,
  *   onClose: () => void,
  *   triggerRef?: { current: HTMLElement | null } | null,
+ *   soloOra?: boolean,
+ *   oraIniziale?: string | null,
+ *   dataRegistrazione?: string | null,
  * }} props
+ *
+ * S2a, choice 3 A: `soloOra` opens straight on the clock ("Registra con
+ * l'ora" after a presa not registered or refused), with `oraIniziale` the
+ * time frozen at the tap and `dataRegistrazione` the DAY of the tap, which
+ * the hint above the clock names when it is not today. "Indietro" closes.
  */
 export function AltroModal({
   entry,
@@ -52,10 +60,13 @@ export function AltroModal({
   onSetTime,
   onClose,
   triggerRef = null,
+  soloOra = false,
+  oraIniziale = null,
+  dataRegistrazione = null,
 }) {
   const { tokens: t } = useTheme();
-  const initialTime = entry?.ora_ricalcolata || entry?.ora_prevista || '08:00';
-  const [mode, setMode] = useState('choose');
+  const initialTime = oraIniziale || entry?.ora_ricalcolata || entry?.ora_prevista || '08:00';
+  const [mode, setMode] = useState(soloOra ? 'timepick' : 'choose');
   const [customTime, setCustomTime] = useState(initialTime);
 
   const { containerRef, modalProps } = useModalA11y({
@@ -67,7 +78,7 @@ export function AltroModal({
 
   if (!entry) return null;
   const f = entry.farmaco;
-  const hint = crossDayHint(entry.dateStr, todayStr);
+  const hint = crossDayHint(dataRegistrazione || entry.dateStr, todayStr);
 
   return (
     <div
@@ -177,7 +188,7 @@ export function AltroModal({
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setMode('choose')}
+                onClick={() => (soloOra ? onClose() : setMode('choose'))}
                 className="flex-1 py-3 rounded-xl text-sm font-medium transition-all active:scale-95"
                 style={{ background: t.grayBg, color: t.textSecondary }}
               >

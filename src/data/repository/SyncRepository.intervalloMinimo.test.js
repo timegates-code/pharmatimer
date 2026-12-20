@@ -12,6 +12,11 @@
 //     parcheggio: alla riconsegna il server risponde dedup con lo avviso;
 //   - un avviso che non e un oggetto viene ignorato.
 //
+// S2a: la coda non si consegna piu da sola. Le prove A1-A6 passano dallo
+// "Invia adesso" di una rimasta (inviaRimasta), che riusa la consegna di
+// sempre: dopo la rilettura della dose, che qui la da aperta. La B1 prova
+// la stessa nota sulla via in linea dei gesti nuovi.
+//
 // Harness TRASCRITTO da SyncRepository.specchio.test.js (a sua volta da
 // SyncRepository.test.js :33-89): stessi campi, stesse firme.
 // SENTINEL_D2_AVVISO_SUITE
@@ -25,6 +30,8 @@ function makeApi(overrides = {}) {
     getFarmaci: vi.fn().mockResolvedValue([]),
     getAllOrari: vi.fn().mockResolvedValue([]),
     getLogByRange: vi.fn().mockResolvedValue([]),
+    // La rilettura prima di "Invia adesso": nessuna riga, la dose e aperta.
+    getLogByFarmacoData: vi.fn().mockResolvedValue([]),
     upsertLog: vi.fn().mockResolvedValue({}),
     upsertLogsBatch: vi.fn().mockResolvedValue([]),
     ...overrides,
@@ -99,7 +106,7 @@ function elemento(id, logs, op = "presa") {
 }
 
 function unSoloElemento(el) {
-  return vi.fn().mockResolvedValueOnce(el).mockResolvedValue(null);
+  return vi.fn().mockResolvedValue(el);
 }
 
 const rispostaPresa = (extra = {}) => ({
@@ -126,16 +133,16 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
     });
     const local = makeLocal({
       getFarmaco: vi.fn().mockResolvedValue(FARMACO),
-      outboxNextPending: unSoloElemento(elemento(81, [RIGA_PRESA])),
+      outboxGet: unSoloElemento(elemento(81, [RIGA_PRESA])),
       outboxRemove: vi.fn(async () => {
         avvisiAlDrop = elencaAvvisi().length;
       }),
     });
     const sync = new SyncRepository(api, local);
 
-    const consegnati = await sync.drainOutbox();
+    const esito = await sync.inviaRimasta(81);
 
-    expect(consegnati).toBe(1);
+    expect(esito).toEqual({ esito: "inviata" });
     expect(local.outboxRemove).toHaveBeenCalledWith(81);
     expect(local.outboxPark).not.toHaveBeenCalled();
     // ORDINE: al momento del drop la nota era gia li.
@@ -161,11 +168,11 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
     const api = makeApi({ upsertLog: vi.fn().mockResolvedValue(rispostaPresa()) });
     const local = makeLocal({
       getFarmaco: vi.fn().mockResolvedValue(FARMACO),
-      outboxNextPending: unSoloElemento(elemento(82, [RIGA_PRESA])),
+      outboxGet: unSoloElemento(elemento(82, [RIGA_PRESA])),
     });
     const sync = new SyncRepository(api, local);
 
-    expect(await sync.drainOutbox()).toBe(1);
+    expect(await sync.inviaRimasta(82)).toEqual({ esito: "inviata" });
     expect(local.outboxRemove).toHaveBeenCalledWith(82);
     expect(elencaAvvisi()).toEqual([]);
     expect(local.getFarmaco).not.toHaveBeenCalled();
@@ -179,11 +186,11 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
     });
     const local = makeLocal({
       getFarmaco: vi.fn().mockResolvedValue(FARMACO),
-      outboxNextPending: unSoloElemento(elemento(83, [RIGA_PRESA, RIGA_RICALCOLATA])),
+      outboxGet: unSoloElemento(elemento(83, [RIGA_PRESA, RIGA_RICALCOLATA])),
     });
     const sync = new SyncRepository(api, local);
 
-    expect(await sync.drainOutbox()).toBe(1);
+    expect(await sync.inviaRimasta(83)).toEqual({ esito: "inviata" });
     expect(api.upsertLogsBatch).toHaveBeenCalledTimes(1);
     expect(api.upsertLog).not.toHaveBeenCalled();
     expect(local.outboxRemove).toHaveBeenCalledWith(83);
@@ -197,17 +204,15 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
       upsertLog: vi.fn().mockResolvedValue(rispostaPresa({ avviso: AVVISO })),
     });
     const local = makeLocal({
-      outboxNextPending: unSoloElemento(elemento(84, [RIGA_PRESA])),
+      outboxGet: unSoloElemento(elemento(84, [RIGA_PRESA])),
     });
     const sync = new SyncRepository(api, local);
 
-    expect(await sync.drainOutbox()).toBe(0);
+    expect(await sync.inviaRimasta(84)).toEqual({ esito: "rimasta" });
     expect(local.outboxRemove).not.toHaveBeenCalled();
     expect(local.outboxPark).not.toHaveBeenCalled();
     expect(local.outboxBumpAttempts).not.toHaveBeenCalled();
     expect(elencaAvvisi()).toEqual([]);
-    // La passata avanza OLTRE lo elemento invece di fermarsi dietro di lui.
-    expect(local.outboxNextPendingAfter).toHaveBeenCalledWith(84);
   });
 
   it("A5 avviso che non e un oggetto: ignorato, drop normale", async () => {
@@ -216,11 +221,11 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
     });
     const local = makeLocal({
       getFarmaco: vi.fn().mockResolvedValue(FARMACO),
-      outboxNextPending: unSoloElemento(elemento(85, [RIGA_PRESA])),
+      outboxGet: unSoloElemento(elemento(85, [RIGA_PRESA])),
     });
     const sync = new SyncRepository(api, local);
 
-    expect(await sync.drainOutbox()).toBe(1);
+    expect(await sync.inviaRimasta(85)).toEqual({ esito: "inviata" });
     expect(local.outboxRemove).toHaveBeenCalledWith(85);
     expect(elencaAvvisi()).toEqual([]);
   });
@@ -234,13 +239,29 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
     });
     const local = makeLocal({
       getFarmaco: vi.fn().mockResolvedValue(FARMACO),
-      outboxNextPending: unSoloElemento(elemento(86, [rigaSaltata], "salta")),
+      outboxGet: unSoloElemento(elemento(86, [rigaSaltata], "salta")),
     });
     const sync = new SyncRepository(api, local);
 
-    expect(await sync.drainOutbox()).toBe(1);
+    expect(await sync.inviaRimasta(86)).toEqual({ esito: "inviata" });
     const [rec] = elencaAvvisi();
     expect(rec.motivo).toBe(MOTIVI_AVVISO.INTERVALLO_MINIMO);
     expect(rec.dettagli.ora_effettiva).toBeNull();
+  });
+
+  it("B1 in linea: la presa registrata con avviso scrive la nota, con la ora della PRESA", async () => {
+    // SENTINEL_S2A_PIN_AVVISO_IN_LINEA
+    const api = makeApi({
+      upsertLog: vi.fn().mockResolvedValue(rispostaPresa({ avviso: AVVISO })),
+    });
+    const local = makeLocal({ getFarmaco: vi.fn().mockResolvedValue(FARMACO) });
+    const sync = new SyncRepository(api, local);
+
+    await expect(sync.upsertLogsBatch([{ ...RIGA_PRESA }], "presa")).resolves.toEqual([RIGA_PRESA]);
+    expect(api.upsertLog).toHaveBeenCalledTimes(1);
+    expect(local.outboxEnqueue).not.toHaveBeenCalled();
+    const [rec] = elencaAvvisi();
+    expect(rec.motivo).toBe(MOTIVI_AVVISO.INTERVALLO_MINIMO);
+    expect(rec.dettagli.ora_effettiva).toBe("2026-07-24T10:00:00");
   });
 });

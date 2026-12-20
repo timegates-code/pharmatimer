@@ -81,12 +81,30 @@ describe('reducer — stato iniziale', () => {
       // Q-ZAGARA-6=A: `null` dice NON ANCORA MISURATO. `false` direbbe
       // collegamento PRESENTE, che e una asserzione mai misurata: M3.
       senzaCollegamento: null,
+      // S2a. Il ROSSO di questo pin e stato VISTO prima di toccare queste
+      // righe: tre campi ricevuti in piu. Nessun esito, ultima risposta e
+      // rimaste NON ANCORA lette (`null`, non una lista vuota).
+      esiti: {},
+      ultimaRisposta: null,
+      rimaste: null,
       // Client del canale, passo 2. Il ROSSO di questo pin e stato VISTO e
       // NOMINATO prima di toccare questa riga: un solo campo ricevuto in
       // piu, `canale: null`. `null` dice NON ANCORA MISURATO, e in
       // modalita locale resta tale perche il canale non esiste.
       canale: null,
     });
+  });
+
+  it('S2a: SET_ESITI sostituisce la mappa, SET_ULTIMA_RISPOSTA e SET_RIMASTE la loro fetta', () => {
+    const e = { chiave: '2026-12-20-1-1', esito: 'da_verificare' };
+    let s = reducer(initialState, { type: 'SET_ESITI', payload: { [e.chiave]: e } });
+    expect(s.esiti).toEqual({ [e.chiave]: e });
+    s = reducer(s, { type: 'SET_ESITI', payload: {} });
+    expect(s.esiti).toEqual({});
+    s = reducer(s, { type: 'SET_ULTIMA_RISPOSTA', payload: 1234 });
+    expect(s.ultimaRisposta).toBe(1234);
+    s = reducer(s, { type: 'SET_RIMASTE', payload: [] });
+    expect(s.rimaste).toEqual([]);
   });
 });
 

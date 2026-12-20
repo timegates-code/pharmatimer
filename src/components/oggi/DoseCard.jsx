@@ -112,11 +112,21 @@
 //   flash-alert) so keyframes travel with their only consumer.
 // ============================================================
 
-import { ORARIO_NON_RISOLVIBILE_ETICHETTA } from '../../utils/testi.js';
+import {
+  ORARIO_NON_RISOLVIBILE_ETICHETTA,
+  testoEsitoRegistrazione,
+  ESITO_REGISTRA_CON_ORA,
+  AVVISO_CONFLITTO_AZIONE,
+} from '../../utils/testi.js';
+import {
+  bloccaCard,
+  offreRegistraConOra,
+  offreHoLetto,
+} from '../../domain/esitoRegistrazione.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { Badge } from '../shared/Badge.jsx';
 import { TapBadge } from '../shared/TapBadge.jsx';
-import { IconCheck, IconX, IconPause, IconEdit } from '../shared/Icons.jsx';
+import { IconCheck, IconX, IconPause, IconEdit, IconAlertCircle } from '../shared/Icons.jsx';
 import { calcolaDelta, parseIsoDateTime } from '../../utils/time.js';
 import { isCrossMidnightRecalc, formatDelta, formatGapLabel } from '../../utils/uiState.js';
 import { TOLLERANZA_MIN } from '../../domain/constants.js';
@@ -215,6 +225,10 @@ export function DoseCard({
   onGapTap,
   isLastPreso = false,
   bucketDateStr,
+  // S2a: the outcome of the registration of this dose, and its two doors.
+  esito = null,
+  onRegistraConOra,
+  onHoLetto,
 }) {
   const { dark, tokens: t } = useTheme();
   const f = entry.farmaco;
@@ -299,20 +313,34 @@ export function DoseCard({
 
   // ---------- action-area gating ----------
 
+  // SENTINEL_S2A_CARD_BLOCCATA
+  // S2a: a dose whose registration is in flight or to verify -- and, for a
+  // presa, not registered or refused -- is NOT proposed "da prendere"
+  // (decision 1; choice 3 of 2026-12-20): no PRESA, no Altro, no recupero,
+  // no undo, no tap on the saltata/sospesa marks. The outcome block below
+  // says why, and offers only "Registra con l'ora" or "Ho letto".
+  const bloccata = bloccaCard(esito);
+
   // Undo is actually enabled only if BOTH conditions hold.
-  const undoEnabled = isPresa && isLastPreso && typeof onUndo === 'function';
+  const undoEnabled = isPresa && isLastPreso && !bloccata && typeof onUndo === 'function';
   // PRESA button shown only for non-done states AND only when onPresa is provided.
-  const showPresaButton = !isDone && !nonRisolvibile && typeof onPresa === 'function';
+  const showPresaButton = !isDone && !nonRisolvibile && !bloccata && typeof onPresa === 'function';
   // ALTRO pill shown only for non-done states AND only when onAltro is provided (7c-1).
-  const showAltroButton = !isDone && !nonRisolvibile && typeof onAltro === 'function';
+  const showAltroButton = !isDone && !nonRisolvibile && !bloccata && typeof onAltro === 'function';
   // Saltata / sospesa tap wiring (7c-1).
-  const hasSaltataTap = !nonRisolvibile && typeof onSaltataTap === 'function';
-  const hasSospesaTap = !nonRisolvibile && typeof onSospesaTap === 'function';
+  const hasSaltataTap = !nonRisolvibile && !bloccata && typeof onSaltataTap === 'function';
+  const hasSospesaTap = !nonRisolvibile && !bloccata && typeof onSospesaTap === 'function';
   // Gap tap wiring (7c-1 + 7d-2 CP6 §6.47a): mount only when a handler is
   // provided AND the residual gap (after any applied recupero) is positive.
-  const hasGapTap = typeof onGapTap === 'function' && gapResiduo > 0 && !isExtendedFarmaco;
+  const hasGapTap =
+    typeof onGapTap === 'function' && gapResiduo > 0 && !isExtendedFarmaco && !bloccata;
   // 7d-2 CP5: Card body wrapper for isPresa state opens UndoModal.
-  const undoTapEnabled = isPresa && typeof onUndoTap === 'function';
+  const undoTapEnabled = isPresa && !bloccata && typeof onUndoTap === 'function';
+
+  const testoEsito = testoEsitoRegistrazione(esito);
+  const mostraRegistraConOra =
+    offreRegistraConOra(esito) && typeof onRegistraConOra === 'function';
+  const mostraHoLetto = offreHoLetto(esito) && typeof onHoLetto === 'function';
 
   // ---------- TIME / SEPARATOR / CONTENT extracted as JSX vars ----------
   // Extraction is necessary so the three blocks can be conditionally wrapped
@@ -719,6 +747,60 @@ export function DoseCard({
           </>
         ) : null}
       </div>
+
+      {/* SENTINEL_S2A_CARD_ESITO -- the outcome of the registration: icon
+          PLUS text, never colour alone. */}
+      {testoEsito && (
+        <div className="px-3 pb-3" data-testid="esito-registrazione">
+          <div className="flex items-start gap-1.5">
+            <IconAlertCircle color={bloccata ? t.amberTx : t.textSecondary} size={16} />
+            <div className="min-w-0">
+              <p
+                className="text-sm font-semibold"
+                style={{ color: t.textPrimary }}
+                data-testid="esito-etichetta"
+              >
+                {testoEsito.etichetta}
+              </p>
+              {testoEsito.riga && (
+                <p
+                  className="text-xs mt-0.5"
+                  style={{ color: t.textSecondary }}
+                  data-testid="esito-riga"
+                >
+                  {testoEsito.riga}
+                </p>
+              )}
+            </div>
+          </div>
+          {(mostraRegistraConOra || mostraHoLetto) && (
+            <div className="flex gap-2 mt-2">
+              {mostraRegistraConOra && (
+                <button
+                  type="button"
+                  onClick={(e) => onRegistraConOra(entry, esito, e.currentTarget)}
+                  className="px-3 py-2 rounded-lg text-sm font-semibold"
+                  style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
+                  data-testid="esito-registra-con-ora"
+                >
+                  {ESITO_REGISTRA_CON_ORA}
+                </button>
+              )}
+              {mostraHoLetto && (
+                <button
+                  type="button"
+                  onClick={() => onHoLetto(entry, esito)}
+                  className="px-3 py-2 rounded-lg text-sm font-medium"
+                  style={{ background: t.grayBg, color: t.textSecondary }}
+                  data-testid="esito-ho-letto"
+                >
+                  {AVVISO_CONFLITTO_AZIONE}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

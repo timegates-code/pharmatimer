@@ -4,13 +4,13 @@
 // SENTINEL_QTIRANTE_CODA_MODULE
 // ============================================================
 //
-// TWO SEATS, ONE HELPER (Q-RINTOCCO-3=A). The queue is mutated on two
-// paths the state layer can observe: the trigger thunk (actions.js) and
-// the write-path (applyHelper.js :165, the ONLY production caller of
-// repo.upsertLogsBatch outside the data layer). Offline the write-path is
-// the only one that runs a pass at all, so wiring the thunk alone would
-// leave the parking lot mute for up to DRAIN_THROTTLE_MS plus one tick.
-// One named helper keeps the two paths from diverging -- lezione 6.205.
+// SEVERAL SEATS, ONE HELPER (Q-RINTOCCO-3=A). Since S2a nothing enters the
+// queue any more, and nothing leaves it by itself: the elements left by the
+// previous release change only on the person's tap ("Invia adesso",
+// "Elimina", thunks of actions.js), and the latch and the last answer change
+// on every request (the write path, applyHelper.js, and the reread of the
+// triggers). One named helper keeps those seats from diverging -- lezione
+// 6.205.
 //
 // NOT SEATED INSIDE `_drainOutbox` (Q-RINTOCCO-1=A). A pass is ONE of the
 // queue's mutators, not the queue's state. Today `outboxRetry` has zero
@@ -83,6 +83,30 @@ export function raccogliSenzaCollegamento({ dispatch, repo }) {
 }
 
 /**
+ * S2a: mirror the time of the Mini's last answer into state, for the text
+ * "il Mini non risponde (ultima risposta alle ...)". SYNCHRONOUS and NEVER
+ * throws, seated in testa beside the latch for the same reason: a failed
+ * queue read must not blind an independent fact. Absent on the local-only
+ * path's older doubles: then nothing is dispatched.
+ * SENTINEL_S2A_ULTIMA_RISPOSTA
+ *
+ * @param {{dispatch: (a: {type: string, payload?: any}) => void,
+ *          repo: object}} deps
+ * @returns {void}
+ */
+export function raccogliUltimaRisposta({ dispatch, repo }) {
+  if (typeof repo?.getUltimaRisposta !== 'function') return;
+  let valore;
+  try {
+    valore = repo.getUltimaRisposta();
+  } catch {
+    return;
+  }
+  if (valore !== null && !(Number.isFinite(valore) && valore > 0)) return;
+  dispatch({ type: 'SET_ULTIMA_RISPOSTA', payload: valore });
+}
+
+/**
  * Read the queue counts and mirror them into state. Always resolves.
  *
  * @param {{dispatch: (a: {type: string, payload?: any}) => void,
@@ -93,6 +117,7 @@ export async function raccogliCoda({ dispatch, repo }) {
   // SENTINEL_QLESENA_IN_TESTA
   // Q-OGIVA-5=A. BEFORE every early return below, and before every await.
   raccogliSenzaCollegamento({ dispatch, repo });
+  raccogliUltimaRisposta({ dispatch, repo });
 
   let conteggi;
   try {

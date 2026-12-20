@@ -1,67 +1,94 @@
 // @vitest-environment node
 // ============================================================
-// actions.drainOutbox() -- trigger-driven drain thunk (CS-4.26).
-// SENTINEL_QOCT_DRAIN_SUITE
+// S2a -- the triggers no longer drain: they REREAD (decision 1 of
+// 2026-11-12). The file keeps its historical name; until CS-4.26 it pinned
+// the drain thunk, which S2a removed together with the drain itself.
+// SENTINEL_S2A_RILETTURA_SUITE
 // ============================================================
 //
-// Q-QSEPT-3=A / Q-QSEPT-7=A. Copre le tre proprieta che rendono il
-// drenaggio da trigger sicuro, e che nessun altro pin protegge:
-//   - il THROTTLE strozza dentro la finestra e riapre oltre;
-//   - `rebuildPlan` gira quando qualcosa e stato consegnato OPPURE quando
-//     la passata ha scritto un avviso NUOVO (Q-LEVA-2=A, meta piano di
-//     CS-5.4-quater): il predicato del thunk e una OR, e scrivere SOLO
-//     qui sarebbe un titolo verde che dice il falso, cioe M3 sulla suite;
-//   - il thunk NON SOLLEVA MAI, in nessun ramo.
+// What is pinned here, and nowhere else:
+//   - no thunk of the bag sends anything by itself: there is no drain, and
+//     init plus the reread never call a write of the repository;
+//   - the reread classifies only the outcomes that block a card and are
+//     not in flight, removes the registered ones, rebuilds the plan when
+//     the Mini answered or the latch was on, and is throttled;
+//   - "Elimina" of a presa leaves the dose classified by a reread;
+//   - none of these thunks ever throws.
 //
-// Il terzo punto e clinico e non stilistico: il thunk e atteso in coda a
-// `init()`, dentro il suo `try`. Una sua eccezione dispatcherebbe
-// INIT_ERROR sopra un INIT_SUCCESS gia emesso, trasformando un intoppo di
-// consegna in un avvio rotto.
-//
-// Il tempo si governa con `vi.spyOn(Date, 'now')`, non con i fake timer:
-// e lo intervento minimo che basta, non tocca alcun timer e si ripristina
-// da solo. Ambiente `node`: il thunk non ha bisogno del DOM.
+// Time through `vi.spyOn(Date, 'now')`. Environment `node`.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createActions } from './actions.js';
+import { RILETTURA_THROTTLE_MS } from '../domain/constants.js';
 
 const T0 = 1_700_000_000_000;
 
-const STATO = {
-  status: 'ready',
-  profiloAttivo: {
-    id: 1,
-    nome_profilo: 'Test',
-    ora_sveglia: '07:00',
-    ora_colazione: '08:00',
-    ora_pranzo: '13:00',
-    ora_cena: '20:00',
-    ora_sonno: '23:00',
-    attivo: 1,
-  },
-  farmaci: [],
-  orari: [],
-  impostazioni: {},
-  plan: [],
-  lastBuiltForDay: null,
+const PROFILO = {
+  id: 1,
+  nome_profilo: 'Test',
+  ora_sveglia: '07:00',
+  ora_colazione: '08:00',
+  ora_pranzo: '13:00',
+  ora_cena: '20:00',
+  ora_sonno: '23:00',
+  attivo: 1,
 };
+
+function statoBase(extra = {}) {
+  return {
+    status: 'ready',
+    profiloAttivo: PROFILO,
+    farmaci: [],
+    orari: [],
+    impostazioni: {},
+    plan: [],
+    lastBuiltForDay: null,
+    senzaCollegamento: false,
+    ...extra,
+  };
+}
+
+function esitoAperto(chiave, extra = {}) {
+  const [a, m, g, farmaco, dose] = chiave.split('-');
+  return {
+    chiave,
+    farmaco_id: Number(farmaco),
+    data: `${a}-${m}-${g}`,
+    dose_numero: Number(dose),
+    esito: 'da_verificare',
+    causa: 'mini',
+    op: 'presa',
+    presa: true,
+    ora_tocco: `${a}-${m}-${g}T08:02:00`,
+    inviata_ms: T0 - 10 * 60_000,
+    bersaglio: { stato: 'presa' },
+    ...extra,
+  };
+}
 
 function makeRepo(overrides = {}) {
   return {
-    drainOutbox: vi.fn().mockResolvedValue(0),
-    getLogByRange: vi.fn().mockResolvedValue([]),
+    getProfili: vi.fn().mockResolvedValue([PROFILO]),
     getFarmaci: vi.fn().mockResolvedValue([]),
     getAllOrari: vi.fn().mockResolvedValue([]),
+    getAllSettings: vi.fn().mockResolvedValue([]),
+    getLogByRange: vi.fn().mockResolvedValue([]),
+    upsertLogsBatch: vi.fn().mockResolvedValue([]),
+    leggiEsiti: vi.fn().mockReturnValue({}),
+    salvaEsiti: vi.fn().mockResolvedValue(undefined),
+    elencaRimaste: vi.fn().mockResolvedValue([]),
+    rileggiEsiti: vi.fn().mockResolvedValue({ esiti: [], registrate: [], risposto: false }),
+    inviaRimasta: vi.fn().mockResolvedValue({ esito: 'inviata' }),
+    eliminaRimasta: vi.fn().mockResolvedValue(null),
+    ascoltaEsiti: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   };
 }
 
-function build(repo) {
-  return createActions({
-    dispatch: vi.fn(),
-    getState: () => STATO,
-    repo,
-  });
+function build(repo, stato = statoBase()) {
+  const dispatch = vi.fn();
+  const actions = createActions({ dispatch, getState: () => stato, repo });
+  return { actions, dispatch };
 }
 
 beforeEach(() => {
@@ -72,154 +99,140 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('actions.drainOutbox -- throttle', () => {
-  it('la seconda passata DENTRO la finestra e strozzata', async () => {
-    // SENTINEL_QOCT_PIN_THROTTLE_CHIUDE
-    const repo = makeRepo();
-    const actions = build(repo);
-
-    await expect(actions.drainOutbox()).resolves.toBe(0);
-    Date.now.mockReturnValue(T0 + 30_000);
-    await expect(actions.drainOutbox()).resolves.toBe(0);
-
-    expect(repo.drainOutbox).toHaveBeenCalledTimes(1);
+describe('S2a -- niente parte da solo', () => {
+  it('il sacco delle azioni non ha piu un drain, e init non scrive niente', async () => {
+    // SENTINEL_S2A_PIN_NIENTE_DRAIN
+    const repo = makeRepo({ drainOutbox: vi.fn().mockResolvedValue(1) });
+    const { actions } = build(repo);
+    expect(actions.drainOutbox).toBeUndefined();
+    await actions.init();
+    await actions.rileggiEsiti({ forza: true });
+    expect(repo.drainOutbox).not.toHaveBeenCalled();
+    expect(repo.upsertLogsBatch).not.toHaveBeenCalled();
+    expect(repo.inviaRimasta).not.toHaveBeenCalled();
   });
 
-  it('OLTRE la finestra la passata riparte', async () => {
-    // SENTINEL_QOCT_PIN_THROTTLE_APRE
-    // Il verso opposto. Senza di esso il pin precedente sarebbe
-    // soddisfatto anche da un throttle sempre chiuso, che non
-    // consegnerebbe mai nulla: M2.
-    const repo = makeRepo();
-    const actions = build(repo);
-
-    await actions.drainOutbox();
-    Date.now.mockReturnValue(T0 + 61_000);
-    await actions.drainOutbox();
-
-    expect(repo.drainOutbox).toHaveBeenCalledTimes(2);
-  });
-
-  it('il throttle NON gata il write-path: quello passa dal guardiano', async () => {
-    // SENTINEL_QOCT_PIN_WRITEPATH_LIBERO
-    // Spec 14.2.5 prescrive drain IMMEDIATO su nuova scrittura. La
-    // consegna del tocco non passa da questo thunk, quindi il throttle
-    // non puo ritardarla: qui si pinna che il thunk non sia sulla rotta
-    // di `upsertLogsBatch`.
-    const repo = makeRepo();
-    const actions = build(repo);
-    expect(typeof actions.drainOutbox).toBe('function');
-    expect(actions.upsertLogsBatch).toBeUndefined();
+  it('init legge gli esiti e le rimaste prima del piano, e ascolta gli esiti tardivi', async () => {
+    const rimasta = { id: 7, op: 'presa', stato: 'pending', logs: [] };
+    const repo = makeRepo({ elencaRimaste: vi.fn().mockResolvedValue([rimasta]) });
+    const { actions, dispatch } = build(repo);
+    await actions.init();
+    expect(repo.leggiEsiti).toHaveBeenCalled();
+    expect(repo.ascoltaEsiti).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith({ type: 'SET_RIMASTE', payload: [rimasta] });
   });
 });
 
-describe('actions.drainOutbox -- riallineamento', () => {
-  it('con ZERO consegnati e conteggio avvisi COSTANTE non riallinea', async () => {
-    // SENTINEL_QOCT_PIN_NO_REBUILD
-    // TITOLO RIALLINEATO ALLA ASSERZIONE alla meta piano di CS-5.4-quater.
-    // Prima diceva `con ZERO consegnati NON riallinea`, e dopo la
-    // riparazione quella frase e FALSA in generale: zero consegnati con un
-    // avviso NUOVO riallinea, ed e il caso esposto. Un titolo verde che
-    // dice il falso e M3 SULLA SUITE, ed e la forma esatta che tersexagies
-    // ha corretto prima del commit. Il pin e CONDIZIONALE e non SOPPRESSO:
-    // sopprimerlo perderebbe la guardia sul caso normale, che e coda vuota.
-    //
-    // La costante e NON NULLA di proposito, 2 prima e 2 dopo: cosi il pin
-    // fissa che il predicato legga il DELTA e non la PRESENZA di avvisi.
-    // Con 0 -> 0 la mutazione `dopo > 0` resterebbe verde qui.
-    const repo = makeRepo({
-      drainOutbox: vi.fn().mockResolvedValue(0),
-      contaAvvisi: vi.fn().mockReturnValue(2),
-    });
-    const actions = build(repo);
-
-    await actions.drainOutbox();
-
+describe('S2a -- la rilettura dei trigger', () => {
+  it('senza esiti aperti e col latch spento non chiede niente al Mini', async () => {
+    const repo = makeRepo();
+    const { actions } = build(repo);
+    await actions.rileggiEsiti({ forza: true });
+    expect(repo.rileggiEsiti).not.toHaveBeenCalled();
     expect(repo.getLogByRange).not.toHaveBeenCalled();
   });
 
-  it('con ZERO consegnati ma un avviso NUOVO riallinea', async () => {
-    // SENTINEL_QTARGA_PIN_AVVISO_NUOVO
-    // Q-LEVA-2=A, il caso che la meta piano esiste per coprire, e il solo
-    // pin che sarebbe rosso senza la riparazione. Sul percorso da trigger
-    // un drop per conflitto (s.6.273) rimuove lo elemento, scrive lo
-    // avviso e restituisce ZERO consegnati, perche il verbo `refused` non
-    // conta come consegna (Q-NODO-4=A, pinnato a SyncRepository.test.js
-    // :491). Prima della riparazione la Chiusura del giro di Spec 14.3
-    // :1115 non avveniva su questa rotta.
-    //
-    // Il valore di ritorno resta 0: il riallineamento per avviso NON gonfia
-    // il conteggio di consegna. Se qualcuno domani lo sommasse, questa riga
-    // arrossa, e protegge SENTINEL_S6273_PIN_DROP dal confine opposto.
+  it('rilegge gli esiti aperti, toglie i registrati e ricostruisce il piano quando il Mini risponde', async () => {
+    // SENTINEL_S2A_PIN_RILETTURA_TRIGGER
+    const aperto = esitoAperto('2026-12-20-3-1');
     const repo = makeRepo({
-      drainOutbox: vi.fn().mockResolvedValue(0),
-      contaAvvisi: vi.fn().mockReturnValueOnce(0).mockReturnValueOnce(1),
+      leggiEsiti: vi.fn().mockReturnValue({ [aperto.chiave]: aperto }),
+      rileggiEsiti: vi.fn().mockResolvedValue({ esiti: [], registrate: [aperto.chiave], risposto: true }),
     });
-    const actions = build(repo);
-
-    await expect(actions.drainOutbox()).resolves.toBe(0);
-
-    expect(repo.contaAvvisi).toHaveBeenCalledTimes(2);
+    const { actions, dispatch } = build(repo);
+    await actions.init();
+    expect(repo.rileggiEsiti).toHaveBeenCalledWith([aperto]);
+    const ultimi = dispatch.mock.calls.filter(([a]) => a.type === 'SET_ESITI');
+    expect(ultimi.at(-1)[0].payload).toEqual({});
     expect(repo.getLogByRange).toHaveBeenCalled();
   });
 
-  it('con contaAvvisi ASSENTE non solleva e non riallinea', async () => {
-    // SENTINEL_QTARGA_PIN_CONTA_ASSENTE
-    // Q-TARGA-3=A. La assenza NON e ipotetica: getRepository() restituisce
-    // un LocalRepository nudo a flag API spento (index.js :53-59), e quella
-    // classe non porta contaAvvisi. Una chiamata non guardata solleverebbe
-    // TypeError dentro un thunk il cui contratto e NON SOLLEVA MAI, in
-    // nessun ramo, e la eccezione dispaccerebbe INIT_ERROR sopra un
-    // INIT_SUCCESS gia emesso: intoppo di consegna trasformato in avvio
-    // rotto, che e M2.
-    //
-    // La prima asserzione e la guardia della guardia: se qualcuno domani
-    // aggiungesse contaAvvisi a makeRepo(), questo pin arrossa e dice che
-    // il ramo di assenza non e piu esercitato da nessuno.
-    const repo = makeRepo({ drainOutbox: vi.fn().mockResolvedValue(0) });
-    expect(repo.contaAvvisi).toBeUndefined();
-    const actions = build(repo);
-
-    await expect(actions.drainOutbox()).resolves.toBe(0);
-
-    expect(repo.getLogByRange).not.toHaveBeenCalled();
+  it('un esito che non blocca la card non si rilegge', async () => {
+    const letto = esitoAperto('2026-12-20-3-1', {
+      esito: 'rifiutata',
+      causa: 'chiusa',
+      stato_mini: 'presa',
+    });
+    const repo = makeRepo({ leggiEsiti: vi.fn().mockReturnValue({ [letto.chiave]: letto }) });
+    const { actions } = build(repo);
+    await actions.init();
+    expect(repo.rileggiEsiti).not.toHaveBeenCalled();
   });
 
-  it('con almeno UNO consegnato riallinea via rebuildPlan', async () => {
-    // SENTINEL_QOCT_PIN_REBUILD
-    // Q-QSEPT-7=A: il drenaggio da trigger non ha `logs` in mano, quindi
-    // il riallineamento passa dal piano. `getLogByRange` e la lettura che
-    // `rebuildPlan` fa SEMPRE, ed e la testimonianza osservabile.
-    const repo = makeRepo({ drainOutbox: vi.fn().mockResolvedValue(2) });
-    const actions = build(repo);
-
-    await expect(actions.drainOutbox()).resolves.toBe(2);
-
+  it('col latch acceso ricostruisce il piano anche senza esiti', async () => {
+    const repo = makeRepo();
+    const { actions } = build(repo, statoBase({ senzaCollegamento: true }));
+    await actions.rileggiEsiti({ forza: true });
     expect(repo.getLogByRange).toHaveBeenCalled();
+  });
+
+  it('il throttle strozza dentro la finestra e riapre oltre', async () => {
+    const repo = makeRepo();
+    const { actions } = build(repo, statoBase({ senzaCollegamento: true }));
+    await actions.rileggiEsiti();
+    await actions.rileggiEsiti();
+    expect(repo.getLogByRange).toHaveBeenCalledTimes(1);
+    Date.now.mockReturnValue(T0 + RILETTURA_THROTTLE_MS);
+    await actions.rileggiEsiti();
+    expect(repo.getLogByRange).toHaveBeenCalledTimes(2);
+  });
+
+  it('un rigetto della rilettura non propaga', async () => {
+    const aperto = esitoAperto('2026-12-20-3-1');
+    const repo = makeRepo({
+      leggiEsiti: vi.fn().mockReturnValue({ [aperto.chiave]: aperto }),
+      rileggiEsiti: vi.fn().mockRejectedValue(new Error('boom')),
+    });
+    const { actions } = build(repo);
+    await expect(actions.init()).resolves.toBeUndefined();
+    await expect(actions.rileggiEsiti({ forza: true })).resolves.toBeUndefined();
   });
 });
 
-describe('actions.drainOutbox -- non solleva mai', () => {
-  it('un rigetto della consegna NON propaga', async () => {
-    // SENTINEL_QOCT_PIN_NO_THROW_DRAIN
-    const repo = makeRepo({
-      drainOutbox: vi.fn().mockRejectedValue(new TypeError('boom')),
-    });
-    const actions = build(repo);
-
-    await expect(actions.drainOutbox()).resolves.toBe(0);
+describe('S2a -- le rimaste, solo su tocco', () => {
+  it('Invia adesso chiama il repo una volta e rilegge elenco e conteggi', async () => {
+    const repo = makeRepo({ outboxCounts: vi.fn().mockResolvedValue({ pending: 0, parked: 0 }) });
+    const { actions } = build(repo);
+    const esito = await actions.inviaRimasta(7);
+    expect(esito).toEqual({ esito: 'inviata' });
+    expect(repo.inviaRimasta).toHaveBeenCalledTimes(1);
+    expect(repo.inviaRimasta).toHaveBeenCalledWith(7);
+    expect(repo.elencaRimaste).toHaveBeenCalled();
+    expect(repo.outboxCounts).toHaveBeenCalled();
   });
 
-  it('un rigetto del riallineamento NON propaga', async () => {
-    // SENTINEL_QOCT_PIN_NO_THROW_REBUILD
-    // Il riallineamento e ADVISORY: il suo fallimento non puo far
-    // fallire un tocco gia annotato (Q-QUATER-5=A).
+  it('Elimina di una presa lascia la dose classificata dalla rilettura, mai da prendere', async () => {
+    // SENTINEL_S2A_PIN_ELIMINA_PRESA
+    const el = {
+      id: 9,
+      op: 'presa',
+      created_at: '2026-12-19T07:02:00.000Z',
+      logs: [{ farmaco_id: 3, data: '2026-12-19', dose_numero: 1, stato: 'presa', ora_effettiva: '2026-12-19T08:02:00' }],
+    };
+    const nonRegistrata = esitoAperto('2026-12-19-3-1', { esito: 'non_registrata', causa: 'mini' });
     const repo = makeRepo({
-      drainOutbox: vi.fn().mockResolvedValue(1),
-      getLogByRange: vi.fn().mockRejectedValue(new TypeError('boom')),
+      eliminaRimasta: vi.fn().mockResolvedValue(el),
+      rileggiEsiti: vi.fn().mockResolvedValue({ esiti: [nonRegistrata], registrate: [], risposto: true }),
     });
-    const actions = build(repo);
+    const { actions, dispatch } = build(repo);
+    await actions.eliminaRimasta(9);
+    const [chiesti] = repo.rileggiEsiti.mock.calls[0];
+    expect(chiesti).toHaveLength(1);
+    expect(chiesti[0]).toMatchObject({
+      chiave: '2026-12-19-3-1',
+      esito: 'da_verificare',
+      presa: true,
+      ora_tocco: '2026-12-19T08:02:00',
+      bersaglio: { stato: 'presa' },
+    });
+    const ultimi = dispatch.mock.calls.filter(([a]) => a.type === 'SET_ESITI');
+    expect(ultimi.at(-1)[0].payload['2026-12-19-3-1'].esito).toBe('non_registrata');
+  });
 
-    await expect(actions.drainOutbox()).resolves.toBe(1);
+  it('Elimina che il repo rifiuta non propaga e non tocca gli esiti', async () => {
+    const repo = makeRepo({ eliminaRimasta: vi.fn().mockRejectedValue(new Error('dexie')) });
+    const { actions } = build(repo);
+    await expect(actions.eliminaRimasta(9)).resolves.toEqual({ ok: false });
+    expect(repo.rileggiEsiti).not.toHaveBeenCalled();
   });
 });

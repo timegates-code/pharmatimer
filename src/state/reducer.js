@@ -53,6 +53,13 @@
  * @property {boolean|null} senzaCollegamento  CS-5.6 -- unreachability
  *   latch mirror; `null` until the first measure. ORTHOGONAL to `coda` and
  *   NOT a fourth value of its precedence (Q-ZAGARA-1=A).
+ * @property {Record<string, object>} esiti  S2a -- the outcome of each dose
+ *   whose registration did not go through, keyed by entry key
+ *   (domain/esitoRegistrazione.js). A registered dose has no record.
+ * @property {number|null} ultimaRisposta  S2a -- epoch ms of the Mini's last
+ *   answer, `null` until known.
+ * @property {object[]|null} rimaste  S2a -- the elements left by the old
+ *   queue, `null` until read.
  */
 
 /** @type {AppState} */
@@ -84,6 +91,10 @@ export const initialState = {
   // initial: `false` would assert a connection NEVER MEASURED. The
   // POLARITY LIVES IN THE NAME, so no site has to remember an inversion.
   senzaCollegamento: null,
+  // SENTINEL_S2A_SLICES
+  esiti: {},
+  ultimaRisposta: null,
+  rimaste: null,
   // The reminder channel ad app chiusa (client of branch A, step 2). `null`
   // until the first measure, like `coda`: in local mode it stays `null`,
   // because there the channel does not exist. `iscrizione` and
@@ -263,6 +274,17 @@ export function reducer(state, action) {
     // validated by the collector (state/coda.js), never here.
     case 'SET_SENZA_COLLEGAMENTO':
       return { ...state, senzaCollegamento: action.payload };
+
+    // --- S2a: the outcomes of the registrations ---------------
+    // Validated upstream (state/esiti.js, data/repository/esitiStore.js).
+    case 'SET_ESITI':
+      return { ...state, esiti: action.payload ?? {} };
+
+    case 'SET_ULTIMA_RISPOSTA':
+      return { ...state, ultimaRisposta: action.payload };
+
+    case 'SET_RIMASTE':
+      return { ...state, rimaste: action.payload };
 
     // --- Reminder channel (client of branch A) ---------------
     // The payload is the record of services/canalePush.js, validated there.
