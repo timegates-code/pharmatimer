@@ -69,8 +69,8 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
 
 ### Minori, aperti e non urgenti
 - [aperta] **Il gate vicino ai 600 s di un comando di Claude Code** (dec. 4
-  del 14/11). A HEAD `167b580` 515 s il 20/12; mutazioni 442,4 s il 13/11,
-  468,6 e 460,4 il 14/11, 428,7 e 464,1 il 20/12; CI da 16m32s a 18m6s.
+  del 14/11). Studio 529 s il 26/12. CI del 26/12 annullata a 20m19s: limite
+  da 20 a 40 min. Macchina variabile: mutazioni 551-901 s, pytest 30-57 s.
 - [aperta] `/api/health` risponde `"version":"0.1.0"` anche a `0.7.7`: il
   campo e cablato nel router.
 - [aperta] Tre riaperture della PWA non hanno raggiunto il Mini, la quarta si.
