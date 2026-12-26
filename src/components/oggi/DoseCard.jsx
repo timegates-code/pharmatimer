@@ -117,6 +117,9 @@ import {
   testoEsitoRegistrazione,
   ESITO_REGISTRA_CON_ORA,
   AVVISO_CONFLITTO_AZIONE,
+  DA_REGISTRARE_ETICHETTA,
+  DA_REGISTRARE_RIGA,
+  DA_REGISTRARE_AZIONE,
 } from '../../utils/testi.js';
 import {
   bloccaCard,
@@ -229,6 +232,10 @@ export function DoseCard({
   esito = null,
   onRegistraConOra,
   onHoLetto,
+  // S2b: the door of a dose to register (its three choices), and the label
+  // of a dose of the copy.
+  onRegistra,
+  etichettaCopia = null,
 }) {
   const { dark, tokens: t } = useTheme();
   const f = entry.farmaco;
@@ -248,10 +255,12 @@ export function DoseCard({
     typeof f.intervallo_ore === 'number' &&
     f.intervallo_ore > 24;
 
-  // Border styling per state (7a enum keys post-§6.28 rename).
+  // Border styling per state (7a enum keys post-§6.28 rename). S2b: dashed
+  // for a dose to register and for a dose of the copy.
+  const tratto = state === 'da_registrare' || state === 'copia' ? 'dashed' : 'solid';
   const borderLeft = state === 'in_attesa'
     ? 'none'
-    : `3px solid ${t.cardBorder[state] || t.cardBorder.in_attesa}`;
+    : `3px ${tratto} ${t.cardBorder[state] || t.cardBorder.in_attesa}`;
   const borderAll = state === 'in_attesa'
     ? `1px solid ${t.cardBorder.in_attesa}`
     : '1px solid transparent';
@@ -321,26 +330,36 @@ export function DoseCard({
   // says why, and offers only "Registra con l'ora" or "Ho letto".
   const bloccata = bloccaCard(esito);
 
+  // SENTINEL_S2B_CARD_DA_REGISTRARE
+  // S2b, condition 5 (decisions 2, 3, 5 and 17): past T + n a dose that is
+  // not registered is no longer proposed "da prendere" nor "da recuperare":
+  // no PRESA, no Altro, no tappable gap, no undo. It shows "Nessuna
+  // registrazione" and one door, "Registra", that opens its three choices.
+  const daRegistrare = state === 'da_registrare';
+
   // Undo is actually enabled only if BOTH conditions hold.
   const undoEnabled = isPresa && isLastPreso && !bloccata && typeof onUndo === 'function';
   // PRESA button shown only for non-done states AND only when onPresa is provided.
-  const showPresaButton = !isDone && !nonRisolvibile && !bloccata && typeof onPresa === 'function';
+  const showPresaButton = !isDone && !nonRisolvibile && !bloccata && !daRegistrare && typeof onPresa === 'function';
   // ALTRO pill shown only for non-done states AND only when onAltro is provided (7c-1).
-  const showAltroButton = !isDone && !nonRisolvibile && !bloccata && typeof onAltro === 'function';
+  const showAltroButton = !isDone && !nonRisolvibile && !bloccata && !daRegistrare && typeof onAltro === 'function';
   // Saltata / sospesa tap wiring (7c-1).
   const hasSaltataTap = !nonRisolvibile && !bloccata && typeof onSaltataTap === 'function';
   const hasSospesaTap = !nonRisolvibile && !bloccata && typeof onSospesaTap === 'function';
   // Gap tap wiring (7c-1 + 7d-2 CP6 §6.47a): mount only when a handler is
   // provided AND the residual gap (after any applied recupero) is positive.
   const hasGapTap =
-    typeof onGapTap === 'function' && gapResiduo > 0 && !isExtendedFarmaco && !bloccata;
+    typeof onGapTap === 'function' && gapResiduo > 0 && !isExtendedFarmaco && !bloccata && !daRegistrare;
   // 7d-2 CP5: Card body wrapper for isPresa state opens UndoModal.
   const undoTapEnabled = isPresa && !bloccata && typeof onUndoTap === 'function';
 
   const testoEsito = testoEsitoRegistrazione(esito);
+  // A presa "non registrata" past T + n offers the three choices (decision
+  // 17): "Registra" in place of "Registra con l'ora".
   const mostraRegistraConOra =
-    offreRegistraConOra(esito) && typeof onRegistraConOra === 'function';
+    offreRegistraConOra(esito) && !daRegistrare && typeof onRegistraConOra === 'function';
   const mostraHoLetto = offreHoLetto(esito) && typeof onHoLetto === 'function';
+  const mostraRegistra = daRegistrare && typeof onRegistra === 'function';
 
   // ---------- TIME / SEPARATOR / CONTENT extracted as JSX vars ----------
   // Extraction is necessary so the three blocks can be conditionally wrapped
@@ -564,6 +583,13 @@ export function DoseCard({
           {f.note}
         </p>
       )}
+      {/* SENTINEL_S2B_ETICHETTA_COPIA -- decision 19: a dose of the copy,
+          neutral, with the age of the copy. */}
+      {state === 'copia' && etichettaCopia && (
+        <p className="text-xs mt-1 font-medium" style={{ color: t.textSecondary }} data-testid="etichetta-copia">
+          {etichettaCopia}
+        </p>
+      )}
     </div>
   );
 
@@ -773,8 +799,19 @@ export function DoseCard({
               )}
             </div>
           </div>
-          {(mostraRegistraConOra || mostraHoLetto) && (
+          {(mostraRegistraConOra || mostraHoLetto || mostraRegistra) && (
             <div className="flex gap-2 mt-2">
+              {mostraRegistra && (
+                <button
+                  type="button"
+                  onClick={(e) => onRegistra(entry, e.currentTarget)}
+                  className="px-3 py-2 rounded-lg text-sm font-semibold"
+                  style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
+                  data-testid="registra-da-registrare"
+                >
+                  {DA_REGISTRARE_AZIONE}
+                </button>
+              )}
               {mostraRegistraConOra && (
                 <button
                   type="button"
@@ -797,6 +834,37 @@ export function DoseCard({
                   {AVVISO_CONFLITTO_AZIONE}
                 </button>
               )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SENTINEL_S2B_NESSUNA_REGISTRAZIONE -- a dose past T + n with no
+          outcome: the label, its line, and the door to the three choices. */}
+      {daRegistrare && !testoEsito && (
+        <div className="px-3 pb-3" data-testid="da-registrare">
+          <div className="flex items-start gap-1.5">
+            <IconAlertCircle color={t.cardBorder.da_registrare} size={16} />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold" style={{ color: t.textPrimary }} data-testid="da-registrare-etichetta">
+                {DA_REGISTRARE_ETICHETTA}
+              </p>
+              <p className="text-xs mt-0.5" style={{ color: t.textSecondary }}>
+                {DA_REGISTRARE_RIGA}
+              </p>
+            </div>
+          </div>
+          {mostraRegistra && (
+            <div className="flex gap-2 mt-2">
+              <button
+                type="button"
+                onClick={(e) => onRegistra(entry, e.currentTarget)}
+                className="px-3 py-2 rounded-lg text-sm font-semibold"
+                style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
+                data-testid="registra-da-registrare"
+              >
+                {DA_REGISTRARE_AZIONE}
+              </button>
             </div>
           )}
         </div>

@@ -32,14 +32,13 @@
 // with the tick-driven reference.
 
 import { resolveNow } from '../utils/now.js';
-import { TOLLERANZA_MIN } from '../domain/constants.js';
-import { bloccaCard } from '../domain/esitoRegistrazione.js';
+import { istanteDose } from '../domain/promemoria.js';
 import {
   groupEntriesByDayAndMomento,
   formatDateLabel,
-  getCardState,
   effHHMM,
   effectiveDateStr,
+  statoCard,
 } from '../utils/uiState.js';
 // CP10 v3.0.0 Step 2 (§6.188): selectProssimaDoseFuoriPlan dependencies.
 import {
@@ -59,14 +58,30 @@ function hhmmToMinutes(hhmm) {
 }
 
 /**
- * Effective time of a plan entry, or null for a dose without a time (P3
- * containment: orario_non_risolvibile). Every temporal selector below skips
- * such a dose -- it is neither late nor next, it is unplaced -- while the
- * counters still count it among the doses still to take.
+ * Effective time of a plan entry as 'HH:MM', or null for a dose without a
+ * time (P3 containment: orario_non_risolvibile). Every temporal selector below
+ * skips such a dose -- it is neither late nor next, it is unplaced -- while
+ * the counters still count it among the doses still to take. S2b: through
+ * effHHMM, so a recalculated hour (ISO 'YYYY-MM-DDTHH:MM') reads as HH:MM too.
  */
 function effOrNull(e) {
-  return e.ora_ricalcolata ?? e.ora_prevista ?? null;
+  return effHHMM(e);
 }
+
+/**
+ * S2b: the classification of the cards (utils/uiState.js statoCard) for every
+ * entry of the state at `now`, with the outcome and the copy of the state.
+ */
+function classifica(state, risolto, entries) {
+  const adessoMs = risolto.date.getTime();
+  const copia = state.senzaCollegamento === true;
+  return entries.map((e) => ({
+    entry: e,
+    stato: statoCard(e, { now: risolto, adessoMs, esito: state.esiti?.[e.key] ?? null, copia }),
+  }));
+}
+
+const NON_DA_PRENDERE = Object.freeze(['presa', 'saltata', 'sospesa', 'bloccata', 'da_registrare']);
 
 /**
  * Today's date as 'YYYY-MM-DD' (local TZ). Independent of
@@ -257,7 +272,8 @@ export function selectImpostazione(state, chiave) {
  * }}
  */
 export function selectCountersForDay(state, dateStr, now = new Date()) {
-  const { dateStr: todayStr, minutes: nowMin } = resolveNow(state, now);
+  const risolto = resolveNow(state, now);
+  const { dateStr: todayStr, minutes: nowMin } = risolto;
   const isToday = dateStr === todayStr;
 
   const dayEntries = state.plan.filter(e => e.dateStr === dateStr);
@@ -266,12 +282,14 @@ export function selectCountersForDay(state, dateStr, now = new Date()) {
   const saltate = dayEntries.filter(e => e.stato === 'saltata').length;
   const sospese = dayEntries.filter(e => e.stato === 'sospesa').length;
 
-  // S2a: a dose whose registration is in flight, to verify, or (for a presa)
-  // not registered, is NOT "da prendere" (decision 1 and choice 3 of
-  // 2026-12-20): it counts neither as late nor as left nor as next.
-  const pending = dayEntries.filter(
-    e => (e.stato === 'prevista' || e.stato === 'ricalcolata') &&
-      !bloccaCard(state.esiti?.[e.key])
+  // SENTINEL_S2B_CONTATORI -- choice 9 A of 2026-12-26: the counters come
+  // from the classification of the cards. Not "da prendere": a dose whose
+  // registration is in flight, to verify, or (for a presa) not registered
+  // (S2a), and a dose past T + n (condition 5). A dose of the copy counts
+  // among the "restanti", never as late nor as next: the copy never says what
+  // is da prendere (decision 1).
+  const pending = classifica(state, risolto, dayEntries).filter(
+    x => !NON_DA_PRENDERE.includes(x.stato)
   );
 
   // Default (non-today) behaviour: no temporal classification.
@@ -280,21 +298,55 @@ export function selectCountersForDay(state, dateStr, now = new Date()) {
   let prossimoIn = null;
 
   if (isToday) {
-    const collocate = pending.filter(e => effOrNull(e) !== null);
-    inRitardo = collocate.filter(e => {
-      const m = hhmmToMinutes(effOrNull(e));
-      return m < nowMin - TOLLERANZA_MIN;
-    }).length;
+    inRitardo = pending.filter(x => x.stato === 'in_ritardo').length;
     restanti = pending.length - inRitardo;
 
-    const future = collocate
-      .map(e => ({ entry: e, min: hhmmToMinutes(effOrNull(e)) }))
+    const future = pending
+      .filter(x => x.stato !== 'copia' && effOrNull(x.entry) !== null && effectiveDateStr(x.entry) === todayStr)
+      .map(x => ({ entry: x.entry, min: hhmmToMinutes(effOrNull(x.entry)) }))
       .filter(x => x.min >= nowMin)
       .sort((a, b) => a.min - b.min);
     prossimoIn = future.length > 0 ? future[0].min - nowMin : null;
   }
 
   return { presi, saltate, sospese, inRitardo, prossimoIn, restanti };
+}
+
+/**
+ * S2b, condition 5: the doses of the plan past T + n, not registered -- or
+ * with a presa "non registrata" past T + n -- for the section "Da registrare"
+ * at the top of Oggi, oldest first. A dose is in one place only: here, or at
+ * its hour.
+ * @param {import('./reducer.js').AppState} state
+ * @param {Date} [now]
+ * @returns {import('../domain/types.js').PlanEntry[]}
+ */
+export function selectDaRegistrare(state, now = new Date()) {
+  const risolto = resolveNow(state, now);
+  return classifica(state, risolto, state.plan ?? [])
+    .filter(x => x.stato === 'da_registrare')
+    .map(x => x.entry)
+    .sort((a, b) => (istanteDose(a) ?? 0) - (istanteDose(b) ?? 0));
+}
+
+/**
+ * S2b, decision 14: the outcomes of the doses that are not in the plan any
+ * more -- a day before yesterday, a farmaco gone -- for the section at the top
+ * of Oggi. They never go away by themselves: only the Mini's registration, or
+ * "Ho letto" where S2a offers it, removes them.
+ * SENTINEL_S2B_FUORI_PIANO_SELETTORE
+ * @param {import('./reducer.js').AppState} state
+ * @returns {object[]}
+ */
+export function selectEsitiFuoriPiano(state) {
+  const chiavi = new Set((state.plan ?? []).map(e => e.key));
+  return Object.values(state.esiti ?? {})
+    .filter(e => e && typeof e.chiave === 'string' && !chiavi.has(e.chiave))
+    .sort((a, b) => {
+      if (a.data !== b.data) return a.data < b.data ? -1 : 1;
+      if (a.farmaco_id !== b.farmaco_id) return a.farmaco_id - b.farmaco_id;
+      return a.dose_numero - b.dose_numero;
+    });
 }
 
 /**
@@ -657,9 +709,11 @@ export function selectAnchorEntry(state, now = new Date()) {
 
   // A dose without a time (P3) is 'in_attesa' by getCardState and sorts
   // LAST among the pending: it is never the anchor while a placed dose is.
-  const annotated = candidates.map((entry) => ({
+  // S2b: the classification of the cards, so a dose past T + n -- shown in
+  // "Da registrare" at the top -- is never the anchor.
+  const annotated = classifica(state, resolvedNow, candidates).map(({ entry, stato }) => ({
     entry,
-    cardState: getCardState(entry, resolvedNow),
+    cardState: stato,
     effMinutes:
       effHHMM(entry) == null
         ? Number.POSITIVE_INFINITY

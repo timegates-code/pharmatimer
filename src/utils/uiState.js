@@ -29,6 +29,8 @@
 
 import { timeToMinutes, parseIsoDateTime } from './time.js';
 import { TOLLERANZA_MIN } from '../domain/constants.js';
+import { oltreTn } from '../domain/daRegistrare.js';
+import { bloccaCard, offreRegistraConOra } from '../domain/esitoRegistrazione.js';
 
 /**
  * Return the entry's effective time as 'HH:MM'. Reads ora_ricalcolata when
@@ -108,6 +110,39 @@ export function getCardState(entry, now) {
   if (diff < -TOLLERANZA_MIN) return 'in_ritardo';
   if (diff > 30) return 'in_attesa';
   return 'prossima';
+}
+
+/**
+ * S2b -- the one classification of a card, used by the cards, the counters
+ * and the scroll anchor of Oggi. Top-down, first match wins:
+ *   1. presa / saltata / sospesa: as they are;
+ *   2. an outcome "in corso" or "da verificare": 'bloccata', no choice, even
+ *      past T + n (S2a), at its hour;
+ *   3. an outcome "non registrata" or "rifiutata" of a presa: inside T + n
+ *      'bloccata' with "Registra con l'ora" (decision 13); past T + n
+ *      'da_registrare', with the three choices (decision 17);
+ *   4. past T + n: 'da_registrare' (condition 5);
+ *   5. the Mini does not answer: 'copia', neutral (decision 19);
+ *   6. otherwise the time states of getCardState.
+ * `adessoMs` is the instant of `now` in epoch ms: n is counted in real
+ * minutes (domain/daRegistrare.js).
+ * SENTINEL_S2B_STATO_CARD
+ *
+ * @param {import('../domain/types.js').PlanEntry} entry
+ * @param {{now: {dateStr: string, minutes: number}, adessoMs: number,
+ *          esito?: object|null, copia?: boolean}} ctx
+ * @returns {'presa'|'saltata'|'sospesa'|'bloccata'|'da_registrare'|'copia'|'prossima'|'in_attesa'|'in_ritardo'}
+ */
+export function statoCard(entry, { now, adessoMs, esito = null, copia = false }) {
+  if (entry.stato === 'presa') return 'presa';
+  if (entry.stato === 'saltata') return 'saltata';
+  if (entry.stato === 'sospesa') return 'sospesa';
+  if (bloccaCard(esito)) {
+    return offreRegistraConOra(esito) && oltreTn(entry, adessoMs) ? 'da_registrare' : 'bloccata';
+  }
+  if (oltreTn(entry, adessoMs)) return 'da_registrare';
+  if (copia === true) return 'copia';
+  return getCardState(entry, now);
 }
 
 /**

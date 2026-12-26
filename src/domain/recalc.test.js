@@ -1546,3 +1546,213 @@ describe('P3 -- le scritture su una dose senza orario sono rifiutate con DomainE
     expect(dopo.find((e) => e.key === plan[0].key)).toBe(plan[0]);
   });
 });
+
+// ============================================================
+// S2b -- la dose dopo, per i farmaci a intervallo (Roberto, 26/12, la
+// risposta a F1). Registrare, correggere o annullare una presa non toglie
+// PRESA e promemoria a una dose ancora da prendere, e non rimette da prendere
+// una dose gia registrata o oltre T+n. n = 60 minuti (decisione 15).
+// SENTINEL_S2B_DOSE_DOPO_SUITE
+// ============================================================
+describe('S2b -- la dose dopo, farmaci a intervallo', () => {
+  const D = '2026-12-26';
+  const farmaco = makeFarmaco({ tipo_frequenza: 'intervallo', intervallo_ore: 8, dosi_giornaliere: 2 });
+  const o1 = makeOrario(1, 1);
+  const o2 = makeOrario(1, 2);
+  const alle = (hhmm) => new Date(`${D}T${hhmm}:00`).getTime();
+
+  it('caso a: una presa registrata tardi che porterebbe la dose dopo oltre T+n non la ricalcola', () => {
+    // Ogni 8 ore, dosi alle 08:00 e alle 16:00; la prima presa alle 06:00 e
+    // registrata alle 15:30: il ricalcolo la porterebbe alle 14:00, gia oltre
+    // T+n. La dose dopo resta com'era, con la sua ora e i suoi promemoria.
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00')];
+    const { plan: dopo, logWrites, prompt } = applyAssunzione(plan, {
+      entryKey: plan[0].key, dataEffettiva: D, oraEffettiva: '06:00',
+      adessoMs: alle('15:30'), nMin: 60,
+    });
+    const d2 = dopo.find((e) => e.key === plan[1].key);
+    expect(d2.stato).toBe('prevista');
+    expect(d2.ora_ricalcolata).toBeNull();
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+    expect(prompt).toBeNull();
+  });
+
+  it('caso a, il verso che lascia fare: dentro T+n il ricalcolo si fa', () => {
+    // Presa alle 07:30 registrata alle 15:00: la dose dopo va alle 15:30,
+    // futura, e si ricalcola come sempre.
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00')];
+    const { plan: dopo } = applyAssunzione(plan, {
+      entryKey: plan[0].key, dataEffettiva: D, oraEffettiva: '07:30',
+      adessoMs: alle('15:00'), nMin: 60,
+    });
+    const d2 = dopo.find((e) => e.key === plan[1].key);
+    expect(d2.stato).toBe('ricalcolata');
+    expect(d2.ora_ricalcolata).toBe(`${D}T15:30`);
+  });
+
+  it.each(['saltata', 'sospesa'])('caso b: la dose dopo gia %s non si tocca (decisione 2, condizione 4)', (stato) => {
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00', { stato })];
+    const { plan: dopo, logWrites } = applyAssunzione(plan, {
+      entryKey: plan[0].key, dataEffettiva: D, oraEffettiva: '09:00',
+      adessoMs: alle('09:05'), nMin: 60,
+    });
+    const d2 = dopo.find((e) => e.key === plan[1].key);
+    expect(d2.stato).toBe(stato);
+    expect(d2.ora_ricalcolata).toBeNull();
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('caso c, il telefono: ripristinare una saltata non sposta la dose dopo ricalcolata', () => {
+    const plan = [
+      makeEntry(farmaco, o1, D, '08:00', { stato: 'saltata' }),
+      makeEntry(farmaco, o2, D, '16:00', {
+        stato: 'ricalcolata', ora_ricalcolata: `${D}T17:00`, ora_ricalcolata_originale: `${D}T17:00`,
+        gap_minuti: 60, gap_originale: 60,
+      }),
+    ];
+    const { plan: dopo, logWrites } = applyRipristino(plan, plan[0].key, 'attiva');
+    expect(dopo.find((e) => e.key === plan[1].key)).toBe(plan[1]);
+    expect(logWrites).toHaveLength(1);
+  });
+
+  it('punto 1 A: non porta a un ora gia passata una dose dopo che ha ancora il promemoria davanti', () => {
+    // Presa alle 07:00 registrata alle 15:30: il ricalcolo porterebbe la dose
+    // dopo alle 15:00, passata ma dentro T+n, togliendole il promemoria delle
+    // 16:00. Resta com'era.
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00')];
+    const { plan: dopo, logWrites } = applyAssunzione(plan, {
+      entryKey: plan[0].key, dataEffettiva: D, oraEffettiva: '07:00',
+      adessoMs: alle('15:30'), nMin: 60,
+    });
+    const d2 = dopo.find((e) => e.key === plan[1].key);
+    expect(d2.stato).toBe('prevista');
+    expect(d2.ora_ricalcolata).toBeNull();
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('punto 1 A, il verso che lascia fare: la dose dopo gia in ritardo si ricalcola dentro T+n', () => {
+    // Dosi alle 07:00 e alle 15:00; la prima presa alle 06:45 e registrata
+    // alle 15:30. La dose dopo era gia in ritardo e va alle 14:45: dentro T+n.
+    const f7 = makeEntry(farmaco, o1, D, '07:00');
+    const f15 = makeEntry(farmaco, o2, D, '15:00');
+    const { plan: dopo } = applyAssunzione([f7, f15], {
+      entryKey: f7.key, dataEffettiva: D, oraEffettiva: '06:45',
+      adessoMs: alle('15:30'), nMin: 60,
+    });
+    const d2 = dopo.find((e) => e.key === f15.key);
+    expect(d2.stato).toBe('ricalcolata');
+    expect(d2.ora_ricalcolata).toBe(`${D}T14:45`);
+  });
+
+  it('decisione 16: la registrazione di un altra dose non segna saltata una dose oltre T+n', () => {
+    const f3 = makeFarmaco({ tipo_frequenza: 'fisso', dosi_giornaliere: 2 });
+    const d1 = makeEntry(f3, makeOrario(1, 1), D, '08:00');
+    const d2 = makeEntry(f3, makeOrario(1, 2), D, '12:00');
+    const { plan: dopo, logWrites } = applyAssunzione([d1, d2], {
+      entryKey: d2.key, dataEffettiva: D, oraEffettiva: '12:05',
+      protette: new Set([d1.key]), adessoMs: alle('12:05'), nMin: 60,
+    });
+    expect(dopo.find((e) => e.key === d1.key).stato).toBe('prevista');
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('decisione 16, il verso che lascia fare: senza protezione la dose precedente diventa saltata come prima', () => {
+    const f3 = makeFarmaco({ tipo_frequenza: 'fisso', dosi_giornaliere: 2 });
+    const d1 = makeEntry(f3, makeOrario(1, 1), D, '08:00');
+    const d2 = makeEntry(f3, makeOrario(1, 2), D, '12:00');
+    const { plan: dopo } = applyAssunzione([d1, d2], {
+      entryKey: d2.key, dataEffettiva: D, oraEffettiva: '12:05',
+    });
+    expect(dopo.find((e) => e.key === d1.key).stato).toBe('saltata');
+  });
+
+  it('decisione 16: un ricalcolo non sposta una dose dopo oltre T+n', () => {
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00')];
+    const { plan: dopo, logWrites } = applyAssunzione(plan, {
+      entryKey: plan[0].key, dataEffettiva: D, oraEffettiva: '09:00',
+      protette: [plan[1].key],
+    });
+    expect(dopo.find((e) => e.key === plan[1].key)).toBe(plan[1]);
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('decisione 16: la presa della dose stessa si registra anche se e fra le protette', () => {
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00')];
+    const { plan: dopo } = applyAssunzione(plan, {
+      entryKey: plan[0].key, dataEffettiva: D, oraEffettiva: '09:30',
+      protette: [plan[0].key], adessoMs: alle('09:30'), nMin: 60,
+    });
+    expect(dopo.find((e) => e.key === plan[0].key).stato).toBe('presa');
+  });
+
+  it('decisione 16: applySalto e applyRipristino non toccano una dose dopo oltre T+n', () => {
+    const plan = [makeEntry(farmaco, o1, D, '08:00'), makeEntry(farmaco, o2, D, '16:00')];
+    const salto = applySalto(plan, plan[0].key, { protette: [plan[1].key] });
+    expect(salto.plan.find((e) => e.key === plan[1].key)).toBe(plan[1]);
+
+    const saltata = [
+      makeEntry(farmaco, o1, D, '08:00', { stato: 'saltata' }),
+      makeEntry(farmaco, o2, D, '16:00', { dose_prec_saltata: true, gap_minuti: 30 }),
+    ];
+    const rip = applyRipristino(saltata, saltata[0].key, 'attiva', { protette: new Set([saltata[1].key]) });
+    expect(rip.plan.find((e) => e.key === saltata[1].key)).toBe(saltata[1]);
+  });
+
+  function annulla(plan, hhmm) {
+    try {
+      applyAnnullaAssunzione(plan, plan[0].key, { adessoMs: alle(hhmm), nMin: 60 });
+      return null;
+    } catch (e) {
+      return e;
+    }
+  }
+
+  const presaDelle = (hhmmPresa, hhmmRicalcolata) => [
+    makeEntry(farmaco, o1, D, '08:00', { stato: 'presa', ora_effettiva: `${D}T${hhmmPresa}:00`, delta_minuti: 0 }),
+    makeEntry(farmaco, o2, D, '16:00', {
+      stato: 'ricalcolata', ora_ricalcolata: `${D}T${hhmmRicalcolata}`,
+      ora_ricalcolata_originale: `${D}T${hhmmRicalcolata}`, gap_minuti: 0, gap_originale: 0,
+    }),
+  ];
+
+  it('annullare una presa non toglie PRESA alla dose dopo ancora da prendere', () => {
+    // Dose 1 presa alle 10:00, dose 2 ricalcolata alle 18:00 (prevista 16:00).
+    // Alle 17:30 la dose 2 e da prendere; il ritorno alle 16:00, che il Mini
+    // fa da se col /undo, la porterebbe oltre T+n.
+    const err = annulla(presaDelle('10:00', '18:00'), '17:30');
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err.code).toBe('ANNULLAMENTO_DOSE_SUCCESSIVA');
+    expect(err.dettagli.motivo).toBe('non_piu_da_prendere');
+    expect(err.dettagli.dalleMs).toBe(alle('19:00'));
+    // The moment of the gesture travels with the refusal: the text adds the
+    // date when "dalle" falls on another day.
+    expect(err.dettagli.adessoMs).toBe(alle('17:30'));
+  });
+
+  it('scelta 3: annullare una presa non rimette da prendere la dose dopo oltre T+n', () => {
+    // Dose 1 presa alle 06:00, dose 2 ricalcolata alle 14:00 (prevista 16:00).
+    // Alle 15:30 la dose 2 e oltre T+n; tornerebbe alle 16:00, da prendere.
+    const err = annulla(presaDelle('06:00', '14:00'), '15:30');
+    expect(err).toBeInstanceOf(DomainError);
+    expect(err.code).toBe('ANNULLAMENTO_DOSE_SUCCESSIVA');
+    expect(err.dettagli.motivo).toBe('tornerebbe_da_prendere');
+    expect(err.dettagli.dalleMs).toBe(alle('17:00'));
+  });
+
+  it('alle 16:10 la presa delle 08:00 registrata per errore alle 10:00 si annulla subito', () => {
+    // La dose dopo passa alle 18:00; annullando torna alle 16:00, in ritardo
+    // ma dentro T+n: resta da prendere, con PRESA. Il promemoria delle 18:00
+    // si perde: e l'eccezione del punto 2.
+    const plan = presaDelle('10:00', '18:00');
+    const err = annulla(plan, '16:10');
+    expect(err).toBeNull();
+    const { plan: dopo } = applyAnnullaAssunzione(plan, plan[0].key, { adessoMs: alle('16:10'), nMin: 60 });
+    const d2 = dopo.find((e) => e.key === plan[1].key);
+    expect(d2.stato).toBe('prevista');
+    expect(d2.ora_ricalcolata).toBeNull();
+  });
+
+  it('annullare con le due ore della dose dopo oltre T+n si fa: resta da registrare', () => {
+    expect(annulla(presaDelle('06:00', '14:00'), '17:30')).toBeNull();
+  });
+});

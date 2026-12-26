@@ -84,15 +84,20 @@ import {
   selectPromptEntry,
   selectImpostazione,
   selectAnchorEntry,
+  // SENTINEL_S2B_IMPORT_OGGI
+  selectDaRegistrare,
+  selectEsitiFuoriPiano,
 } from '../../state/selectors.js';
 import {
   groupEntriesByDayAndMomento,
-  getCardState,
+  statoCard as classificaCard,
   formatDateLabel,
   formatDateLabelFrom,
   formatDuration,
 } from '../../utils/uiState.js';
 import { minutesToTime, parseIsoDateTime } from '../../utils/time.js';
+import { resolveNow } from '../../utils/now.js';
+import { oltreTn } from '../../domain/daRegistrare.js';
 import { playBeep } from '../../services/audio.js';
 import { DoseCard } from './DoseCard.jsx';
 import { DevTimeSlider } from './DevTimeSlider.jsx';
@@ -109,10 +114,16 @@ import EmptyStateZeroFarmaci from './EmptyStateZeroFarmaci.jsx';
 import PreviewBlock from './PreviewBlock.jsx';
 import IndicatoreCoda from '../shared/IndicatoreCoda.jsx'; // SENTINEL_QMETOPA_IMPORT
 import RigaCanale from '../shared/RigaCanale.jsx';
-import { ORARIO_NON_RISOLVIBILE_ETICHETTA } from '../../utils/testi.js';
+import {
+  ORARIO_NON_RISOLVIBILE_ETICHETTA,
+  DA_REGISTRARE_TITOLO,
+  testoEtichettaCopia,
+} from '../../utils/testi.js';
 // SENTINEL_S2A_IMPORT_OGGI
-import { bloccaCard } from '../../domain/esitoRegistrazione.js';
+import { bloccaCard, offreRegistraConOra } from '../../domain/esitoRegistrazione.js';
 import RimasteSulTelefono from './RimasteSulTelefono.jsx';
+import FasciaCopia from './FasciaCopia.jsx';
+import EsitiFuoriPiano from './EsitiFuoriPiano.jsx';
 
 const IS_DEV = import.meta.env.DEV;
 
@@ -281,10 +292,17 @@ export default function OggiView() {
   // read by DoseCard via the `isFlashing` prop.
   const flashingKeys = useAutoBeep(todayEntriesDaPrendere, now, playBeep);
 
-  const groupedDays = useMemo(
-    () => groupEntriesByDayAndMomento(state.plan),
-    [state.plan]
-  );
+  // SENTINEL_S2B_UN_POSTO_SOLO
+  // S2b, condition 5: the doses past T + n go to "Da registrare" at the top,
+  // and a dose is in one place only -- there, or at its hour. `adessoMs` is
+  // the instant of `now`: n is counted in real minutes.
+  const adessoMs = now.date.getTime();
+  const copia = state.senzaCollegamento === true;
+  const daRegistrare = selectDaRegistrare(state, now.date);
+  const chiaviDaRegistrare = new Set(daRegistrare.map((e) => e.key));
+  const fuoriPiano = selectEsitiFuoriPiano(state);
+  const pianoAllaSuaOra = state.plan.filter((e) => !chiaviDaRegistrare.has(e.key));
+  const groupedDays = groupEntriesByDayAndMomento(pianoAllaSuaOra);
 
   const counters = useMemo(
     () => selectCountersForDay(state, today, now.date),
@@ -329,6 +347,13 @@ export default function OggiView() {
     ) return;
     const entry = selectPromptEntry(state);
     if (!entry) return;
+    // SENTINEL_S2B_NIENTE_RECUPERO_OLTRE_TN
+    // S2b, condition 5: a dose past T + n is no longer proposed "da
+    // recuperare". The prompt raised on it is set aside, and nothing opens.
+    if (oltreTn(entry, adessoMs)) {
+      actions.dismissPrompt();
+      return;
+    }
     // Auto-open has no trigger element (opened by state transition, not tap).
     setRecuperoModal({ entry, source: 'auto', triggerEl: null });
   }, [
@@ -363,7 +388,15 @@ export default function OggiView() {
   // discreti, par.22.53 risk-note 4).
   useEffect(() => {
     if (state.status !== 'ready') return;
-    const anchor = selectAnchorEntry(state, now.date);
+    // SENTINEL_S2B_PARTE_DALL_ALTO
+    // S2b, decision 1: at the opening the doses past T + n come first. With
+    // a section at the top -- "Da registrare", the outcomes out of the plan,
+    // or the band of the copy -- the view starts from the top.
+    const inCima =
+      selectDaRegistrare(state, now.date).length > 0 ||
+      selectEsitiFuoriPiano(state).length > 0 ||
+      state.senzaCollegamento === true;
+    const anchor = inCima ? null : selectAnchorEntry(state, now.date);
     if (!anchor) {
       window.scrollTo({ top: 0, behavior: 'auto' });
       return;
@@ -463,6 +496,65 @@ export default function OggiView() {
   // fallback "Ciao!" when nome_utente is unset (variant B, §6.NN).
   const nomeUtente = selectImpostazione(state, 'nome_utente');
   const greeting = nomeUtente ? `Ciao ${nomeUtente}` : 'Ciao!';
+
+  // S2a and decision 13: the day and the hour of the tap of a presa "non
+  // registrata", chosen and visible on the clock that redoes it.
+  const inizialeDalTocco = (es) => {
+    const dateStr = dataDaIso(es?.ora_tocco);
+    const hhmm = oraDaIso(es?.ora_tocco);
+    return dateStr && hhmm ? { dateStr, hhmm } : null;
+  };
+  // The "now" of the clock, checked again at the tap of its confirmation.
+  const adessoOrologio = () => resolveNow(state, new Date()).date;
+
+  // S2b, choice 5 A: "Registra" opens the sheet of Altro with its three
+  // choices. For a presa "non registrata" past T + n the clock starts from the
+  // tap (decision 13), and redoing it takes the road of "Correggi a presa".
+  const apriRegistra = (en, el) => {
+    const es = esiti?.[en.key] ?? null;
+    const presaNonRegistrata = offreRegistraConOra(es);
+    setAltroModal({
+      open: true,
+      entry: en,
+      triggerEl: el,
+      iniziale: presaNonRegistrata ? inizialeDalTocco(es) : null,
+      viaStrada: presaNonRegistrata,
+    });
+  };
+
+  const renderCard = (entry, statoVisivo, bucketDateStr) => (
+    <DoseCard
+      entry={entry}
+      bucketDateStr={bucketDateStr}
+      state={statoVisivo}
+      esito={esiti?.[entry.key] ?? null}
+      etichettaCopia={statoVisivo === 'copia' ? testoEtichettaCopia(state.etaCopia) : null}
+      onRegistra={apriRegistra}
+      onRegistraConOra={(en, es, el) =>
+        setAltroModal({
+          open: true,
+          entry: en,
+          triggerEl: el,
+          soloOra: true,
+          iniziale: inizialeDalTocco(es),
+          viaStrada: true,
+        })
+      }
+      onHoLetto={(en) => actions.hoLetto(en.key)}
+      isFlashing={flashingKeys.has(entry.key)}
+      onPresa={() => actions.presa(entry.key)}
+      onUndo={() => actions.annullaUltima()}
+      onUndoTap={(en, el) => setUndoModal({ open: true, entry: en, triggerEl: el })}
+      isLastPreso={entry.key === ultimaPresa}
+      // 7d-1: modal-opening handlers now capture the
+      // trigger element (e.currentTarget) so
+      // useModalA11y can restore focus to it on close.
+      onAltro={(en, el) => setAltroModal({ open: true, entry: en, triggerEl: el })}
+      onSaltataTap={(en, el) => setSaltataModal({ open: true, entry: en, triggerEl: el })}
+      onSospesaTap={(en, el) => setSospesaModal({ open: true, entry: en, triggerEl: el })}
+      onGapTap={(en, el) => setRecuperoModal({ entry: en, source: 'manual', triggerEl: el })}
+    />
+  );
 
   return (
     <>
@@ -592,7 +684,27 @@ export default function OggiView() {
           {/* SENTINEL_S2A_RIMASTE_IN_CIMA -- decision 11, choice 4 A: the
               registrations left by the old queue, at the top, only when
               there are some. Nothing leaves without a tap. */}
+          {/* SENTINEL_S2B_IN_CIMA -- the band of the copy, the left
+              registrations of S2a, the doses to register, the outcomes out
+              of the plan; then the days. */}
+          <FasciaCopia />
           {Array.isArray(state.rimaste) && state.rimaste.length > 0 && <RimasteSulTelefono />}
+          {daRegistrare.length > 0 && (
+            <div className="mb-3" data-testid="sezione-da-registrare">
+              <div
+                className="text-xs font-bold uppercase tracking-wider mb-2 mt-3 px-1"
+                style={{ color: t.cardBorder.da_registrare }}
+              >
+                {DA_REGISTRARE_TITOLO}
+              </div>
+              {daRegistrare.map((entry, i) => (
+                <div key={entry.key} style={{ marginTop: i === 0 ? 0 : 4 }}>
+                  {renderCard(entry, 'da_registrare', entry.dateStr)}
+                </div>
+              ))}
+            </div>
+          )}
+          {fuoriPiano.length > 0 && <EsitiFuoriPiano oggiStr={today} adesso={adessoOrologio} />}
           {todayEntries.length === 0 ? (
             // CP3-bis Sessione 11-quater (par.6.207 Opzione A): quaternario
             // lineare. L2-NEW PianoFuturoEmptyState PRECEDE L2-OLD
@@ -665,45 +777,19 @@ export default function OggiView() {
                       const prevTime = prevEntry ? entryHHMM(prevEntry) : null;
                       const needsGap = prevTime !== null && thisTime !== prevTime;
                       const marginTop = eIdx === 0 ? 0 : needsGap ? 12 : 4;
-                      // S2a: a blocked card keeps a neutral look, never
-                      // "in ritardo" or "prossima": it is not da prendere.
-                      const esito = esiti?.[entry.key] ?? null;
-                      const statoBase = getCardState(entry, now);
-                      const statoCard =
-                        bloccaCard(esito) && (statoBase === 'in_ritardo' || statoBase === 'prossima')
-                          ? 'in_attesa'
-                          : statoBase;
+                      // S2b: the one classification of the cards. A card
+                      // blocked by an outcome keeps a neutral look, never
+                      // "in ritardo" or "prossima": it is not da prendere (S2a).
+                      const classe = classificaCard(entry, {
+                        now,
+                        adessoMs,
+                        esito: esiti?.[entry.key] ?? null,
+                        copia,
+                      });
+                      const statoVisivo = classe === 'bloccata' ? 'in_attesa' : classe;
                       return (
                         <div key={entry.key} style={{ marginTop }}>
-                          <DoseCard
-                            entry={entry}
-                            bucketDateStr={day.dateStr}
-                            state={statoCard}
-                            esito={esito}
-                            onRegistraConOra={(en, es, el) =>
-                              setAltroModal({
-                                open: true,
-                                entry: en,
-                                triggerEl: el,
-                                soloOra: true,
-                                oraIniziale: oraDaIso(es?.ora_tocco),
-                                dataRegistrazione: dataDaIso(es?.ora_tocco) ?? en.dateStr,
-                              })
-                            }
-                            onHoLetto={(en) => actions.hoLetto(en.key)}
-                            isFlashing={flashingKeys.has(entry.key)}
-                            onPresa={() => actions.presa(entry.key)}
-                            onUndo={() => actions.annullaUltima()}
-                            onUndoTap={(en, el) => setUndoModal({ open: true, entry: en, triggerEl: el })}
-                            isLastPreso={entry.key === ultimaPresa}
-                            // 7d-1: modal-opening handlers now capture the
-                            // trigger element (e.currentTarget) so
-                            // useModalA11y can restore focus to it on close.
-                            onAltro={(en, el) => setAltroModal({ open: true, entry: en, triggerEl: el })}
-                            onSaltataTap={(en, el) => setSaltataModal({ open: true, entry: en, triggerEl: el })}
-                            onSospesaTap={(en, el) => setSospesaModal({ open: true, entry: en, triggerEl: el })}
-                            onGapTap={(en, el) => setRecuperoModal({ entry: en, source: 'manual', triggerEl: el })}
-                          />
+                          {renderCard(entry, statoVisivo, day.dateStr)}
                         </div>
                       );
                     })}
@@ -726,17 +812,18 @@ export default function OggiView() {
           onSaltata={(en) => actions.salta(en.key)}
           onSospesa={(en) => actions.sospendi(en.key)}
           // SENTINEL_S2A_REGISTRA_CON_ORA
-          // S2a, choice 3 A: after "non registrata" or "rifiutata" of a
-          // presa the clock opens on the time frozen at the tap, on the DAY
-          // of the tap (M3): a new gesture the person confirms.
+          // S2a, choice 3 A, and decision 13: after "non registrata" or
+          // "rifiutata" of a presa the clock opens on the day and the time
+          // frozen at the tap (M3): a new gesture the person confirms. Since
+          // S2b it takes the road of "Correggi a presa" (answer to F1): the
+          // dose may still be saltata on the Mini.
           soloOra={altroModal.soloOra === true}
-          oraIniziale={altroModal.oraIniziale ?? null}
-          dataRegistrazione={altroModal.dataRegistrazione ?? null}
-          onSetTime={(en, hhmm) =>
-            actions.presa(en.key, {
-              dataEffettiva: altroModal.dataRegistrazione ?? en.dateStr,
-              oraEffettiva: hhmm,
-            })
+          iniziale={altroModal.iniziale ?? null}
+          adesso={adessoOrologio}
+          onSetTime={(en, scelta) =>
+            altroModal.viaStrada === true
+              ? actions.correggiAPresa(en.key, scelta)
+              : actions.presa(en.key, scelta)
           }
           onClose={closeAltro}
         />
@@ -746,10 +833,11 @@ export default function OggiView() {
           entry={saltataModal.entry}
           todayStr={today}
           triggerRef={{ current: saltataModal.triggerEl }}
+          adesso={adessoOrologio}
           onCambiaInSospesa={(en) => actions.ripristina(en.key, 'sospesa')}
-          onSetTime={(en, hhmm) =>
-            actions.presa(en.key, { dataEffettiva: en.dateStr, oraEffettiva: hhmm })
-          }
+          // SENTINEL_S2B_CORREGGI_DAL_FOGLIO -- decision 22: the road the Mini
+          // accepts, reread, /undo, /presa.
+          onSetTime={(en, scelta) => actions.correggiAPresa(en.key, scelta)}
           onClose={closeSaltata}
         />
       )}

@@ -23,7 +23,7 @@
 // ============================================================
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { SyncRepository } from "./SyncRepository.js";
-import { elencaAvvisi, MOTIVI_AVVISO } from "./avvisiStore.js";
+import { elencaAvvisi, MOTIVI_AVVISO, svuotaAvvisiInMemoria } from "./avvisiStore.js";
 
 function makeApi(overrides = {}) {
   return {
@@ -124,6 +124,7 @@ const rispostaPresa = (extra = {}) => ({
 describe("D2 -- avviso intervallo minimo sul 2xx", () => {
   beforeEach(() => {
     localStorage.clear();
+    svuotaAvvisiInMemoria();
   });
 
   it("A1 consegna con avviso: nota scritta PRIMA del drop, motivo INTERVALLO_MINIMO, numeri del server e ora della PRESA", async () => {
@@ -263,5 +264,39 @@ describe("D2 -- avviso intervallo minimo sul 2xx", () => {
     const [rec] = elencaAvvisi();
     expect(rec.motivo).toBe(MOTIVI_AVVISO.INTERVALLO_MINIMO);
     expect(rec.dettagli.ora_effettiva).toBe("2026-07-24T10:00:00");
+  });
+
+  it("B2 in linea, rilievo 6: localStorage che non scrive non perde lo avviso, che resta in memoria e si vede", async () => {
+    // SENTINEL_S2B_PIN_AVVISO_NON_PERSO
+    const api = makeApi({
+      upsertLog: vi.fn().mockResolvedValue(rispostaPresa({ avviso: AVVISO })),
+    });
+    const local = makeLocal({ getFarmaco: vi.fn().mockResolvedValue(FARMACO) });
+    const sync = new SyncRepository(api, local);
+    const scrivi = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      await sync.upsertLogsBatch([{ ...RIGA_PRESA }], "presa");
+    } finally {
+      scrivi.mockRestore();
+    }
+    const avvisi = elencaAvvisi();
+    expect(avvisi).toHaveLength(1);
+    expect(avvisi[0].motivo).toBe(MOTIVI_AVVISO.INTERVALLO_MINIMO);
+    expect(avvisi[0].farmaco_nome).toBe("Cardioaspirina");
+    expect(avvisi[0].dettagli.minuti_dalla_vicina).toBe(60);
+    expect(sync.contaAvvisi()).toBe(1);
+  });
+
+  it("B3 in linea, rilievo 6: un farmaco che non si legge non perde lo avviso, che resta senza nome", async () => {
+    const api = makeApi({
+      upsertLog: vi.fn().mockResolvedValue(rispostaPresa({ avviso: AVVISO })),
+    });
+    const sync = new SyncRepository(api, makeLocal());
+    await sync.upsertLogsBatch([{ ...RIGA_PRESA }], "presa");
+    const [rec] = elencaAvvisi();
+    expect(rec.motivo).toBe(MOTIVI_AVVISO.INTERVALLO_MINIMO);
+    expect(rec.farmaco_nome).toBeNull();
   });
 });

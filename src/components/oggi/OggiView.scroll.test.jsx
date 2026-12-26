@@ -119,27 +119,60 @@ afterEach(() => {
 // Tests
 // ============================================================
 
+// S2b: the wall clock is pinned in [S1] and [S4]. Past T + n a dose goes to
+// "Da registrare" at the top of Oggi and the view starts from there, so the
+// runner's hour would decide the path. Only Date is faked: timers stay real.
+function dataLocale(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 describe('OggiView scroll-to-anchor on ready (par.6.206)', () => {
   it('[S1] scrolls to anchor entry on ready when plan has pending today doses', async () => {
-    const { ctxRef } = renderWithRealProvider(<OggiView />);
-    await waitForReady(ctxRef);
+    // At 07:30 of a farmaco that starts today: no dose of yesterday, none
+    // past T + n; the 08:00 is the anchor.
+    const oggi = dataLocale(new Date());
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(`${oggi}T07:30:00`));
+    try {
+      hoist.repo = makeFakeRepo({
+        ...DEFAULT_SEED,
+        farmaci: DEFAULT_SEED.farmaci.map((f) => ({ ...f, data_inizio: oggi })),
+      });
+      const { ctxRef } = renderWithRealProvider(<OggiView />);
+      await waitForReady(ctxRef);
 
-    // DEFAULT_SEED has farmaco1 with 2 dose/day (08:00 + 14:00 per existing
-    // OggiView.test.jsx scenarios). Wall-clock time of the runner determines
-    // whether anchor is P1 (in_ritardo, before now) or P2 (next future) --
-    // either way selectAnchorEntry returns a non-null entry, so:
-    expect(scrollIntoViewMock).toHaveBeenCalled();
-    const lastIntoViewArgs = scrollIntoViewMock.mock.calls.at(-1);
-    expect(lastIntoViewArgs[0]).toMatchObject({ block: 'start', behavior: 'auto' });
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+      const lastIntoViewArgs = scrollIntoViewMock.mock.calls.at(-1);
+      expect(lastIntoViewArgs[0]).toMatchObject({ block: 'start', behavior: 'auto' });
 
-    // Sticky offset compensation: stub returns '149px' -> -(149 + 8) = -157.
-    expect(scrollByMock).toHaveBeenCalledWith(0, -157);
+      // Sticky offset compensation: stub returns '149px' -> -(149 + 8) = -157.
+      expect(scrollByMock).toHaveBeenCalledWith(0, -157);
 
-    // scrollTo top:0 fallback must NOT have fired (anchor was not null).
-    const topCalls = scrollToMock.mock.calls.filter(
-      (args) => args[0] && args[0].top === 0,
-    );
-    expect(topCalls.length).toBe(0);
+      // scrollTo top:0 fallback must NOT have fired (anchor was not null).
+      const topCalls = scrollToMock.mock.calls.filter(
+        (args) => args[0] && args[0].top === 0,
+      );
+      expect(topCalls.length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('[S4] S2b: con una dose da registrare la vista parte dall alto', async () => {
+    // SENTINEL_S2B_PIN_PARTE_DALL_ALTO -- decision 1: at the opening the doses
+    // past T + n come first. DEFAULT_SEED starts on 2026-01-01, so at 07:30
+    // the 08:00 and the 12:30 of yesterday are past T + n.
+    const oggi = dataLocale(new Date());
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(`${oggi}T07:30:00`));
+    try {
+      const { ctxRef } = renderWithRealProvider(<OggiView />);
+      await waitForReady(ctxRef);
+      expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'auto' });
+      expect(scrollIntoViewMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('[S2] scrolls to top when anchor is null (no farmaci attivi)', async () => {

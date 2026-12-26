@@ -60,6 +60,8 @@
  *   answer, `null` until known.
  * @property {object[]|null} rimaste  S2a -- the elements left by the old
  *   queue, `null` until read.
+ * @property {number|null} etaCopia  S2b -- epoch ms of the last read of the
+ *   Mini that refreshed the local copy, `null` until known.
  */
 
 /** @type {AppState} */
@@ -95,6 +97,8 @@ export const initialState = {
   esiti: {},
   ultimaRisposta: null,
   rimaste: null,
+  // SENTINEL_S2B_SLICE
+  etaCopia: null,
   // The reminder channel ad app chiusa (client of branch A, step 2). `null`
   // until the first measure, like `coda`: in local mode it stays `null`,
   // because there the channel does not exist. `iscrizione` and
@@ -285,6 +289,10 @@ export function reducer(state, action) {
 
     case 'SET_RIMASTE':
       return { ...state, rimaste: action.payload };
+
+    // S2b: the age of the copy, validated by the collector (state/coda.js).
+    case 'SET_ETA_COPIA':
+      return { ...state, etaCopia: action.payload };
 
     // --- Reminder channel (client of branch A) ---------------
     // The payload is the record of services/canalePush.js, validated there.

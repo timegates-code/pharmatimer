@@ -14,6 +14,8 @@ import {
   rimuoviAvviso,
   avvisoKey,
   MOTIVI_AVVISO,
+  tieniAvvisoInMemoria,
+  svuotaAvvisiInMemoria,
 } from './avvisiStore.js';
 
 // Storage stub with the real Storage surface (length/key), so the module is
@@ -61,6 +63,7 @@ let originale;
 
 beforeEach(() => {
   originale = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  svuotaAvvisiInMemoria();
 });
 
 afterEach(() => {
@@ -276,5 +279,50 @@ describe('D2 -- dettagli opzionali e motivo INTERVALLO_MINIMO', () => {
   it('D4 MOTIVI_AVVISO e append-only: CONFLITTO poi INTERVALLO_MINIMO, congelato', () => {
     expect(Object.keys(MOTIVI_AVVISO)).toEqual(['CONFLITTO', 'INTERVALLO_MINIMO']);
     expect(Object.isFrozen(MOTIVI_AVVISO)).toBe(true);
+  });
+});
+
+// ============================================================
+// S2b, rilievo 6 -- l'avviso che non si salva resta in memoria.
+// SENTINEL_S2B_PIN_AVVISO_IN_MEMORIA
+// ============================================================
+describe('S2b -- avvisi tenuti in memoria', () => {
+  const INTERVALLO = Object.freeze({ ...FATTI, client_op_id: 'bbbb-2222', motivo: MOTIVI_AVVISO.INTERVALLO_MINIMO });
+
+  it('M1 con localStorage che non scrive, l avviso tenuto in memoria si elenca e salvaAvviso resta false', () => {
+    montaStub({ setThrows: true });
+    expect(salvaAvviso(INTERVALLO, ORA)).toBe(false);
+    expect(tieniAvvisoInMemoria(INTERVALLO, ORA)).toBe(true);
+    const avvisi = elencaAvvisi();
+    expect(avvisi).toHaveLength(1);
+    expect(avvisi[0].client_op_id).toBe('bbbb-2222');
+    expect(avvisi[0].motivo).toBe('INTERVALLO_MINIMO');
+  });
+
+  it('M2 senza localStorage del tutto, l avviso in memoria si vede lo stesso', () => {
+    Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true, writable: true });
+    tieniAvvisoInMemoria(INTERVALLO, ORA);
+    expect(elencaAvvisi().map((a) => a.client_op_id)).toEqual(['bbbb-2222']);
+  });
+
+  it('M3 Ho letto lo toglie, e solo Ho letto', () => {
+    montaStub({ setThrows: true });
+    tieniAvvisoInMemoria(INTERVALLO, ORA);
+    expect(elencaAvvisi()).toHaveLength(1);
+    rimuoviAvviso('bbbb-2222');
+    expect(elencaAvvisi()).toEqual([]);
+  });
+
+  it('M4 persistiti e in memoria insieme, senza doppioni e in ordine di creazione', () => {
+    montaStub();
+    expect(salvaAvviso(FATTI, () => '2026-07-24T13:06:00.000Z')).toBe(true);
+    tieniAvvisoInMemoria(INTERVALLO, () => '2026-07-24T13:05:00.000Z');
+    tieniAvvisoInMemoria({ ...FATTI }, () => '2026-07-24T13:07:00.000Z');
+    expect(elencaAvvisi().map((a) => a.client_op_id)).toEqual(['bbbb-2222', 'aaaa-1111']);
+  });
+
+  it('M5 senza targa non si tiene niente', () => {
+    expect(tieniAvvisoInMemoria({ ...INTERVALLO, client_op_id: ' ' }, ORA)).toBe(false);
+    expect(tieniAvvisoInMemoria(null, ORA)).toBe(false);
   });
 });

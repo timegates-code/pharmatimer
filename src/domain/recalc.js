@@ -51,10 +51,31 @@ import {
   isOrarioNonRisolvibile,
   ORARIO_NON_RISOLVIBILE,
 } from './orarioResolver.js';
+import { istanteDose } from './promemoria.js';
+import { ricalcoloAmmesso, annullamentoAmmesso } from './daRegistrare.js';
 
 // ============================================================
 // INTERNAL HELPERS (not exported)
 // ============================================================
+
+/**
+ * S2b, decision 16: the doses past T + n that a gesture on ANOTHER dose must
+ * not change -- neither marked saltata nor recalculated nor patched. The
+ * caller passes them (a Set or an array of keys); the target of the gesture
+ * is never among them: T + n changes what the app proposes, never what it
+ * accepts. Absent: no dose is protected, as before.
+ * SENTINEL_S2B_PROTETTE
+ * @param {Set<string>|string[]|null|undefined} valore
+ * @param {string} escludi the key of the target
+ * @returns {Set<string>}
+ */
+function insiemeProtette(valore, escludi) {
+  const chiavi = new Set(valore instanceof Set ? valore : Array.isArray(valore) ? valore : []);
+  chiavi.delete(escludi);
+  return chiavi;
+}
+
+const STATI_DA_PRENDERE = Object.freeze(['prevista', 'ricalcolata']);
 
 /**
  * Project a PlanEntry to its LogAssunzione shape for persistence.
@@ -239,14 +260,19 @@ export function applySospensione(plan, entryKey) {
  * immediately popping up a gap-recovery modal would be jarring UX. The user
  * can still tap the gap badge manually on the next dose card to open it.
  *
+ * S2b, decision 16: a next dose among `opzioni.protette` (past T + n) is not
+ * patched either.
+ *
  * @param {import('./types.js').Plan} plan
  * @param {string} entryKey
+ * @param {{protette?: Set<string>|string[]}} [opzioni]
  * @returns {import('./types.js').ApplyResult}
  */
-export function applySalto(plan, entryKey) {
+export function applySalto(plan, entryKey, opzioni = {}) {
   const target = plan.find((e) => e.key === entryKey);
   // Contract: entryKey is always valid (caller guarantees). No defensive check.
   assertOrarioRisolto(target);
+  const protette = insiemeProtette(opzioni.protette, entryKey);
 
   // Patch the target: stato='saltata'.
   let { plan: p, entry: targetPatched } = patchEntry(plan, entryKey, {
@@ -263,7 +289,7 @@ export function applySalto(plan, entryKey) {
     target.orario.dose_numero
   );
 
-  if (nextDose && nextDose.stato !== 'presa') {
+  if (nextDose && nextDose.stato !== 'presa' && !protette.has(nextDose.key)) {
     /** @type {Partial<import('./types.js').PlanEntry>} */
     let nextPatch;
     if (target.farmaco.tipo_frequenza === 'intervallo') {
@@ -306,20 +332,27 @@ export function applySalto(plan, entryKey) {
  * Returns the updated plan along with the list of skipped-dose entries
  * (in their post-patch form, to build their logWrites from).
  *
+ * S2b, decision 16 (SENTINEL_S2B_AUTOSKIP_PROTETTE): a dose among `protette`,
+ * past T + n, is left as it is. It may have been taken without being
+ * registered: only its own registration changes it, never the registration of
+ * another dose (M3 on the record, M1 on the card).
+ *
  * @param {import('./types.js').Plan} plan
  * @param {number} farmacoId
  * @param {string} dateStr
  * @param {number} targetDoseNumero
+ * @param {Set<string>} [protette]
  * @returns {{ plan: import('./types.js').Plan, skipped: import('./types.js').PlanEntry[] }}
  */
-function autoSkip(plan, farmacoId, dateStr, targetDoseNumero) {
+function autoSkip(plan, farmacoId, dateStr, targetDoseNumero, protette = new Set()) {
   const skipped = [];
   const newPlan = plan.map((e) => {
     if (
       e.farmaco.id === farmacoId &&
       e.dateStr === dateStr &&
       e.orario.dose_numero < targetDoseNumero &&
-      (e.stato === 'prevista' || e.stato === 'ricalcolata')
+      (e.stato === 'prevista' || e.stato === 'ricalcolata') &&
+      !protette.has(e.key)
     ) {
       const patched = { ...e, stato: 'saltata' };
       skipped.push(patched);
@@ -358,6 +391,19 @@ function autoSkip(plan, farmacoId, dateStr, targetDoseNumero) {
  * INVARIANT (logWrites): every entry modified produces one LogAssunzione.
  * Ordering in logWrites: [skipped...] + [target] + [next-dose if modified].
  *
+ * S2b, the next dose (decision 16; Roberto, 2026-12-26, cases a and b and
+ * point 1 A): the recalculation of N+1 is skipped -- N+1 stays as it was, with
+ * its hour and its reminders -- when N+1
+ *   - is already presa, saltata or sospesa (decision 2, condition 4: the
+ *     regularisation does not overwrite a registered dose);
+ *   - is among `input.protette`, past T + n;
+ *   - would move to an hour past T + n, or to an hour already passed while its
+ *     reminder is still ahead (domain/daRegistrare.js ricalcoloAmmesso, with
+ *     `input.adessoMs` and `input.nMin`).
+ * Without `input.adessoMs` the time rules do not apply, as before. The target
+ * itself is always registered: T + n changes what the app proposes, never
+ * what it accepts.
+ *
  * CROSS-MIDNIGHT (Sessione 9-A, §6.115b): when the recalculated time of
  * N+1 falls on the next calendar day (e.g. 23:00 + 8h), `ora_ricalcolata`
  * stores the full ISO 'YYYY-MM-DDTHH:MM'. The entry's `dateStr` itself is
@@ -374,6 +420,7 @@ export function applyAssunzione(plan, input) {
   const target = plan.find((e) => e.key === entryKey);
   // Contract: entryKey always valid.
   assertOrarioRisolto(target);
+  const protette = insiemeProtette(input.protette, entryKey);
 
   // Snapshot target's pre-assumption gap/recupero: these feed the newGap formula.
   const gapBefore = target.gap_minuti;
@@ -384,7 +431,8 @@ export function applyAssunzione(plan, input) {
     plan,
     target.farmaco.id,
     target.dateStr,
-    target.orario.dose_numero
+    target.orario.dose_numero,
+    protette
   );
 
   // Step 2: compute delta against the effective planned time. When the dose
@@ -441,11 +489,28 @@ export function applyAssunzione(plan, input) {
       target.dateStr,
       target.orario.dose_numero
     );
-    if (nextDose && nextDose.stato !== 'presa') {
-      // §6.115b — Compose ISO from effective datetime, shift by intervallo.
-      // addMinutesToIso handles cross-midnight carry-over.
-      const effIso = composeIsoDateTime(dataEffettiva, oraEffettiva);
-      const newRicalc = addMinutesToIso(effIso, target.farmaco.intervallo_ore * 60);
+    // SENTINEL_S2B_RICALCOLO_DOSE_DOPO -- the three skips of the header.
+    const daRicalcolare =
+      nextDose &&
+      STATI_DA_PRENDERE.includes(nextDose.stato) &&
+      !protette.has(nextDose.key);
+    // §6.115b — Compose ISO from effective datetime, shift by intervallo.
+    // addMinutesToIso handles cross-midnight carry-over.
+    const newRicalc = daRicalcolare
+      ? addMinutesToIso(
+          composeIsoDateTime(dataEffettiva, oraEffettiva),
+          target.farmaco.intervallo_ore * 60
+        )
+      : null;
+    const ammesso =
+      daRicalcolare &&
+      ricalcoloAmmesso({
+        istanteVecchio: istanteDose(nextDose),
+        istanteNuovo: parseIsoDateTime(newRicalc).dateObj.getTime(),
+        adessoMs: input.adessoMs,
+        nMin: input.nMin,
+      });
+    if (ammesso) {
       const newGap = gapBefore - recuperoBefore + delta;
 
       const { plan: p2, entry: nextPatched } = patchEntry(p, nextDose.key, {
@@ -564,11 +629,21 @@ export function applyRecupero(plan, entryKey, recuperoMinuti) {
  * NOT revive them — autoSkip doesn't track causal origin. The user would
  * have to manually re-open those doses in a future UI step.
  *
+ * S2b, point 2 of Roberto's answer to the first stop (2026-12-26): undoing a
+ * presa lets the Mini bring a recalculated N+1 back to its planned hour, by
+ * itself (log_assunzioni.py post_undo). With `opzioni.adessoMs` the undo is
+ * refused when N+1 would cross T + n -- from "da registrare" back to "da
+ * prendere", or from "da prendere" to "da registrare" -- with the code
+ * ANNULLAMENTO_DOSE_SUCCESSIVA and `dettagli` {motivo, dalleMs, adessoMs}. An N+1 that
+ * stays "da prendere" goes back to its hour. Without `opzioni.adessoMs`, as
+ * before. SENTINEL_S2B_ANNULLA_DOSE_DOPO
+ *
  * @param {import('./types.js').Plan} plan
  * @param {string} entryKey
+ * @param {{adessoMs?: number, nMin?: number}} [opzioni]
  * @returns {import('./types.js').ApplyResult}
  */
-export function applyAnnullaAssunzione(plan, entryKey) {
+export function applyAnnullaAssunzione(plan, entryKey, opzioni = {}) {
   const target = plan.find((e) => e.key === entryKey);
   // Contract: entryKey always valid.
 
@@ -585,6 +660,27 @@ export function applyAnnullaAssunzione(plan, entryKey) {
       'DOWNSTREAM_USER_EDITS',
       'Impossibile annullare: la dose successiva è già stata registrata o sospesa.'
     );
+  }
+
+  if (nextDoseBefore && nextDoseBefore.stato === 'ricalcolata' && Number.isFinite(opzioni.adessoMs)) {
+    const esito = annullamentoAmmesso({
+      istanteRicalcolata: istanteDose(nextDoseBefore),
+      istantePrevista: istanteDose({ ...nextDoseBefore, ora_ricalcolata: null }),
+      adessoMs: opzioni.adessoMs,
+      nMin: opzioni.nMin,
+    });
+    if (!esito.ammesso) {
+      const err = new DomainError(
+        'ANNULLAMENTO_DOSE_SUCCESSIVA',
+        esito.motivo === 'tornerebbe_da_prendere'
+          ? 'Impossibile annullare: la dose successiva tornerebbe da prendere.'
+          : 'Impossibile annullare: la dose successiva non sarebbe più da prendere.'
+      );
+      // adessoMs travels too: the text adds the date when dalleMs is on
+      // another day (answer of 2026-12-26 to F1, T8).
+      err.dettagli = { motivo: esito.motivo, dalleMs: esito.dalleMs, adessoMs: opzioni.adessoMs };
+      throw err;
+    }
   }
 
   // Restore target.
@@ -728,19 +824,24 @@ export function ricalcolaPianoDaProfilo(plan, nuovoProfilo) {
  * (saltata → saltata → saltata), this erases intermediate residual gap.
  * Acceptable per §6.17 precedent on unmaintained causal history.
  *
+ * S2b, decision 16: a next dose among `opzioni.protette` (past T + n) is not
+ * rolled back either.
+ *
  * @param {import('./types.js').Plan} plan
  * @param {string} entryKey
  * @param {'attiva'|'sospesa'} to
+ * @param {{protette?: Set<string>|string[]}} [opzioni]
  * @returns {import('./types.js').ApplyResult}
  * @throws {DomainError}
  *   - RIPRISTINO_STATO_INVALIDO: target.stato not in {'saltata','sospesa'}
  *   - RIPRISTINO_TARGET_INVALIDO: to not in {'attiva','sospesa'}
  *   - RIPRISTINO_NOOP: 'sospesa' → 'sospesa' (no transition)
  */
-export function applyRipristino(plan, entryKey, to) {
+export function applyRipristino(plan, entryKey, to, opzioni = {}) {
   const target = plan.find((e) => e.key === entryKey);
   // Contract: entryKey always valid.
   assertOrarioRisolto(target);
+  const protette = insiemeProtette(opzioni.protette, entryKey);
 
   if (target.stato !== 'saltata' && target.stato !== 'sospesa') {
     throw new DomainError(
@@ -790,7 +891,8 @@ export function applyRipristino(plan, entryKey, to) {
     if (
       nextDose &&
       nextDose.stato === 'prevista' &&
-      nextDose.dose_prec_saltata === true
+      nextDose.dose_prec_saltata === true &&
+      !protette.has(nextDose.key)
     ) {
       // s.6.260 (ANOM-2 family): N+1 rollback is PLAN-ONLY, no logWrite
       // (symmetric to s.6.253 in applySalto). Post-s.6.253 the saltata

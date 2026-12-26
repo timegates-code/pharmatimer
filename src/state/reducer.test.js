@@ -87,6 +87,8 @@ describe('reducer — stato iniziale', () => {
       esiti: {},
       ultimaRisposta: null,
       rimaste: null,
+      // S2b: l'eta della copia, NON ANCORA letta.
+      etaCopia: null,
       // Client del canale, passo 2. Il ROSSO di questo pin e stato VISTO e
       // NOMINATO prima di toccare questa riga: un solo campo ricevuto in
       // piu, `canale: null`. `null` dice NON ANCORA MISURATO, e in

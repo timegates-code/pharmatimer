@@ -28,7 +28,68 @@ import {
   offreHoLetto,
   presaAperta,
   esitoValido,
+  valoriDellaDose,
 } from './esitoRegistrazione.js';
+import { buildMultiDayPlan } from './planBuilder.js';
+import { applyAssunzione, applySalto, applySospensione } from './recalc.js';
+
+// ============================================================
+// S2b, rilievo 1 of S2: the key of an outcome and the key of the plan are
+// the same, through the REAL builder of the plan -- standard branch and
+// extended branch -- and the rows the real domain writes. If one side changed
+// alone, the cards would not see their outcomes and a dose to verify would
+// come back with PRESA (M1).
+// SENTINEL_S2B_PIN_CHIAVI
+// ============================================================
+describe('rilievo 1: la chiave degli esiti e quella del piano sono uguali', () => {
+  const profilo = {
+    id: 1, nome_profilo: 'Standard', ora_sveglia: '07:00', ora_colazione: '07:30',
+    ora_pranzo: '13:00', ora_cena: '20:30', ora_sonno: '23:30', attivo: 1,
+  };
+  const base = {
+    funzione: 'Test', intervallo_minimo_ore: null, relazione_pasto: 'indifferente',
+    dettaglio_pasto: null, note: null, data_fine: null, attivo: 1,
+  };
+  const fisso = { ...base, id: 7, nome: 'Fisso', tipo_frequenza: 'fisso', intervallo_ore: null, dosi_giornaliere: 2, data_inizio: '2026-12-01' };
+  const esteso = { ...base, id: 9, nome: 'Esteso', tipo_frequenza: 'intervallo', intervallo_ore: 48, dosi_giornaliere: 1, data_inizio: '2026-12-24' };
+  const orari = [
+    { id: 71, farmaco_id: 7, dose_numero: 1, offset_minuti: 0, ancora_riferimento: 'colazione', descrizione_momento: null },
+    { id: 72, farmaco_id: 7, dose_numero: 2, offset_minuti: 0, ancora_riferimento: 'cena', descrizione_momento: null },
+    { id: 91, farmaco_id: 9, dose_numero: 1, offset_minuti: 0, ancora_riferimento: 'colazione', descrizione_momento: null },
+  ];
+  const piano = buildMultiDayPlan({
+    profilo, farmaci: [fisso, esteso], orari, logAssunzioni: [], startDate: '2026-12-25', numDays: 3,
+  });
+  const gesti = [
+    (p, k) => applyAssunzione(p, { entryKey: k, dataEffettiva: '2026-12-26', oraEffettiva: '08:00' }),
+    (p, k) => applySalto(p, k),
+    (p, k) => applySospensione(p, k),
+  ];
+
+  it('nei due rami del costruttore, per presa, saltata e sospesa', () => {
+    const standard = piano.filter((e) => e.farmaco.id === 7);
+    const estese = piano.filter((e) => e.farmaco.id === 9);
+    expect(standard.length).toBeGreaterThan(0);
+    expect(estese.length).toBeGreaterThan(0);
+    const chiaviDelPiano = new Set(piano.map((e) => e.key));
+    for (const entry of [...standard, ...estese]) {
+      for (const gesto of gesti) {
+        const { logWrites } = gesto(piano, entry.key);
+        const riga = logWrites.find((l) => l.farmaco_id === entry.farmaco.id && l.data === entry.dateStr && l.dose_numero === entry.orario.dose_numero);
+        expect(chiaveEsito(riga)).toBe(entry.key);
+        for (const l of logWrites) expect(chiaviDelPiano.has(chiaveEsito(l))).toBe(true);
+      }
+    }
+  });
+
+  it('i valori della dose che un esito porta vengono dalla riga del gesto', () => {
+    const entry = piano.find((e) => e.farmaco.id === 7);
+    const { logWrites } = applyAssunzione(piano, { entryKey: entry.key, dataEffettiva: '2026-12-26', oraEffettiva: '08:00' });
+    expect(valoriDellaDose(logWrites[logWrites.length - 1])).toEqual({
+      ora_prevista: entry.ora_prevista, ora_ricalcolata: null, gap_minuti: 0, recupero_minuti: 0,
+    });
+  });
+});
 
 const W = 10_000;
 const MARGINE = 60_000;

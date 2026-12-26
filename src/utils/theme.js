@@ -43,6 +43,10 @@ export function createThemeTokens(dark) {
       saltata: dk ? '#241A1C' : '#FDF6F6',
       sospesa: dk ? '#1F1E26' : '#F7F6F3',
       in_ritardo: dk ? '#2E1A0E' : '#FFF4E8',
+      // S2b: a dose past T + n with no registration (it signals a missed
+      // intake, decision 3), and a dose of the copy (neutral, decision 19).
+      da_registrare: dk ? '#2A1A1C' : '#FFF7F7',
+      copia: dk ? '#252430' : '#F5F5F1',
     },
     cardBorder: {
       presa: '#22C55E',
@@ -51,6 +55,8 @@ export function createThemeTokens(dark) {
       saltata: '#EF4444',
       sospesa: dk ? '#4A4854' : '#A8A29E',
       in_ritardo: '#F97316',
+      da_registrare: dk ? '#F87171' : '#DC2626',
+      copia: dk ? '#4A4854' : '#A8A29E',
     },
     modalBg: dk ? '#1F1E26' : '#FFFFFF',
     modalOverlay: dk ? 'rgba(0,0,0,0.65)' : 'rgba(28,25,23,0.45)',

@@ -17,13 +17,16 @@ function makeEntry({ entryKey, dateStr, ora_prevista, stato = 'prevista', ora_ri
 describe('selectAnchorEntry (§6.206 AMB-10.A÷E + 10.L)', () => {
   it('S1: mid-day mix returns latest in_ritardo (P1 max effHHMM)', () => {
     // now = 14:00 / 2026-05-13
-    // 07:30 presa (excluded), 11:30 in_ritardo, 13:00 in_ritardo, 20:00 in_attesa
-    // P1 catches {k2, k3}; max effMinutes = k3 (13:00=780)
+    // 07:30 presa (excluded), 13:20 in_ritardo, 13:30 in_ritardo, 20:00 in_attesa
+    // P1 catches {k2, k3}; max effMinutes = k3 (13:30=810).
+    // S2b: k5 at 11:30 is past T + n (12:30): it is in "Da registrare" at the
+    // top, never the anchor.
     const state = {
       plan: [
         makeEntry({ entryKey: 'k1', dateStr: '2026-05-13', ora_prevista: '07:30', stato: 'presa' }),
-        makeEntry({ entryKey: 'k2', dateStr: '2026-05-13', ora_prevista: '11:30' }),
-        makeEntry({ entryKey: 'k3', dateStr: '2026-05-13', ora_prevista: '13:00' }),
+        makeEntry({ entryKey: 'k5', dateStr: '2026-05-13', ora_prevista: '11:30' }),
+        makeEntry({ entryKey: 'k2', dateStr: '2026-05-13', ora_prevista: '13:20' }),
+        makeEntry({ entryKey: 'k3', dateStr: '2026-05-13', ora_prevista: '13:30' }),
         makeEntry({ entryKey: 'k4', dateStr: '2026-05-13', ora_prevista: '20:00' }),
       ],
     };

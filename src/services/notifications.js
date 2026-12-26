@@ -29,8 +29,11 @@
 //          state.farmaci is a flat array; the dict access returned a
 //          farmaco only by accidental id-equals-index coincidence.
 //
-// Tag-based replacement: schedulare stesso entryKey cancella il timer precedente
-// (Q-CP2.3 + AMB-9.H). entryKey convenzione: dose-{farmaco_id}-{dose_numero}-{dateStr}.
+// Tag-based replacement: scheduling the same tag cancels the previous timer
+// (Q-CP2.3 + AMB-9.H). The tag of a timer is dose-{farmaco_id}-{dose_numero}-{dateStr}.
+// S2b, rilievo 2 of S2: it is a DIFFERENT key from the plan's, entry.key =
+// {dateStr}-{farmaco_id}-{dose_numero}, which reads the outcomes; so the first
+// one is called `tag` and the second stays `entry.key`.
 
 import { istanteDose, testoDose, rigaInvio } from '../domain/promemoria.js';
 import { presaAperta } from '../domain/esitoRegistrazione.js';
@@ -49,9 +52,9 @@ const FIRED_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
  * instances via createNotificationsService() to avoid cross-test bleed.
  */
 export function createNotificationsService() {
-  // Closure-private Map<entryKey, timeoutId>.
+  // Closure-private Map<tag, timeoutId>.
   const pending = new Map();
-  // The timers already fired, `${entryKey}|${fireAt}` -> fireAt. Decision 10
+  // The timers already fired, `${tag}|${fireAt}` -> fireAt. Decision 10
   // A and Roberto's condition (2026-10-01): AppContext re-arms the timers at
   // every committed change of the plan, so a re-arm must never start again
   // the notification of a dose already shown. `delay <= 0` alone does not
@@ -75,19 +78,19 @@ export function createNotificationsService() {
     return globalThis.Notification.requestPermission();
   }
 
-  function scheduleNotification({ entryKey, fireAt, title, body, onFire } = {}) {
+  function scheduleNotification({ tag, fireAt, title, body, onFire } = {}) {
     if (!isSupported()) return;
-    if (!entryKey) return;
-    const firma = `${entryKey}|${fireAt}`;
+    if (!tag) return;
+    const firma = `${tag}|${fireAt}`;
     if (fired.has(firma)) return; // already shown: a re-arm never starts it again
     const delay = fireAt - Date.now();
     if (delay <= 0) return; // Q-CP2.3=A: no-op silenzioso
-    // Tag-based replacement: cancel previous timer for same entryKey.
-    if (pending.has(entryKey)) {
-      clearTimeout(pending.get(entryKey));
+    // Tag-based replacement: cancel previous timer for same tag.
+    if (pending.has(tag)) {
+      clearTimeout(pending.get(tag));
     }
     const timeoutId = setTimeout(() => {
-      pending.delete(entryKey);
+      pending.delete(tag);
       fired.set(firma, fireAt);
       // Forget what fell out of the plan's window (ieri, oggi, domani).
       for (const [f, istante] of fired) {
@@ -115,7 +118,7 @@ export function createNotificationsService() {
       // chain is not. It changes nothing where the constructor works (iOS in
       // an installed PWA): same construction, same onclick, same onFire.
       try {
-        const notif = new globalThis.Notification(title, { body: testo, tag: entryKey });
+        const notif = new globalThis.Notification(title, { body: testo, tag });
         // Decision 10 A: the window comes forward as it is, never navigated.
         notif.onclick = () => {
           try { window.focus(); } catch { /* noop */ }
@@ -125,13 +128,13 @@ export function createNotificationsService() {
         try { onFire(); } catch { /* swallow */ }
       }
     }, delay);
-    pending.set(entryKey, timeoutId);
+    pending.set(tag, timeoutId);
   }
 
-  function cancelNotification(entryKey) {
-    if (!pending.has(entryKey)) return;
-    clearTimeout(pending.get(entryKey));
-    pending.delete(entryKey);
+  function cancelNotification(tag) {
+    if (!pending.has(tag)) return;
+    clearTimeout(pending.get(tag));
+    pending.delete(tag);
   }
 
   function cancelAll() {
@@ -143,17 +146,18 @@ export function createNotificationsService() {
 
   /**
    * Convenience wrapper for scheduling a dose-tagged notification.
-   * Derives entryKey, fireAt, title, body from entry+farmaco.
+   * Derives tag, fireAt, title, body from entry+farmaco.
    * - title, body = testoDose(entry, farmaco): the text of the push (decision 32 A)
    * - fireAt = istanteDose(entry): ora_ricalcolata (ISO) || ora_prevista on entry.dateStr
-   * - entryKey = dose-{farmaco.id}-{entry.dose_numero}-{entry.dateStr}
+   * - tag = dose-{farmaco.id}-{entry.dose_numero}-{entry.dateStr}: the timer's,
+   *   NOT the plan's entry.key
    */
   function showDoseNotification(entry, farmaco) {
     if (!entry || !farmaco) return;
     const dateStr = entry.dateStr;
     // §6.138 (Sessione 9-B parte 4/4 hotfix, est.): dose_numero anche
     // nested sotto entry.orario (canonical shape, parallelo farmaco_id).
-    const entryKey = `dose-${farmaco.id}-${entry.orario?.dose_numero}-${dateStr}`;
+    const tag = `dose-${farmaco.id}-${entry.orario?.dose_numero}-${dateStr}`;
     // Decisione 1 (DST): wall time to instant through the single door, so a
     // dose planned in the skipped hour fires at the first existing instant
     // and a time in the double hour fires at its first occurrence. The
@@ -164,7 +168,7 @@ export function createNotificationsService() {
     if (fireAt === null) return; // Defensive: no schedulable timestamp.
     // Decision 32 A: the text of the push, so a double reads as one dose.
     const { titolo, corpo } = testoDose(entry, farmaco);
-    scheduleNotification({ entryKey, fireAt, title: titolo, body: corpo });
+    scheduleNotification({ tag, fireAt, title: titolo, body: corpo });
   }
 
   function getPendingCount() {

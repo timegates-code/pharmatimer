@@ -107,6 +107,41 @@ export function raccogliUltimaRisposta({ dispatch, repo }) {
 }
 
 /**
+ * S2b: mirror the age of the local copy into state -- the time of the last
+ * read of the Mini that refreshed it (getMirrorFreshness, ISO-8601) -- for the
+ * band and the label of the copy (decision 19; choice 8 A of 2026-12-26).
+ * SYNCHRONOUS and NEVER throws, beside the latch for the same reason. Absent on
+ * the local-only path: there is no copy of a Mini there.
+ * SENTINEL_S2B_ETA_COPIA
+ *
+ * @param {{dispatch: (a: {type: string, payload?: any}) => void,
+ *          repo: object}} deps
+ * @returns {void}
+ */
+export function raccogliEtaCopia({ dispatch, repo }) {
+  if (typeof repo?.getMirrorFreshness !== 'function') return;
+  let valore;
+  try {
+    valore = repo.getMirrorFreshness();
+  } catch {
+    return;
+  }
+  const ms = typeof valore === 'string' ? Date.parse(valore) : NaN;
+  dispatch({ type: 'SET_ETA_COPIA', payload: Number.isFinite(ms) && ms > 0 ? ms : null });
+}
+
+/**
+ * S2b: the latch and the age of the copy together, for the seats right after
+ * the reads of the plan (init, rebuildPlan): a cold opening on the copy shows
+ * its band. SYNCHRONOUS and NEVER throws.
+ * @param {{dispatch: Function, repo: object}} deps
+ */
+export function raccogliStatoCopia({ dispatch, repo }) {
+  raccogliSenzaCollegamento({ dispatch, repo });
+  raccogliEtaCopia({ dispatch, repo });
+}
+
+/**
  * Read the queue counts and mirror them into state. Always resolves.
  *
  * @param {{dispatch: (a: {type: string, payload?: any}) => void,
@@ -118,6 +153,7 @@ export async function raccogliCoda({ dispatch, repo }) {
   // Q-OGIVA-5=A. BEFORE every early return below, and before every await.
   raccogliSenzaCollegamento({ dispatch, repo });
   raccogliUltimaRisposta({ dispatch, repo });
+  raccogliEtaCopia({ dispatch, repo });
 
   let conteggi;
   try {

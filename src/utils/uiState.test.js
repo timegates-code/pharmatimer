@@ -11,6 +11,60 @@ import {
   groupEntriesByDayAndMomento,
 } from './uiState.js';
 import { getCardState as getCardStateP3, groupEntriesByDayAndMomento as groupP3, effHHMM as effHHMMP3 } from './uiState.js';
+import { statoCard } from './uiState.js';
+
+// ============================================================
+// S2b -- the one classification of a card (statoCard).
+// SENTINEL_S2B_STATO_CARD_SUITE
+// ============================================================
+describe('statoCard -- condizione 5, esiti e copia', () => {
+  const D = '2026-04-19';
+  const ctx = (hhmm, extra = {}) => {
+    const [h, m] = hhmm.split(':').map(Number);
+    return {
+      now: { dateStr: D, minutes: h * 60 + m },
+      adessoMs: new Date(`${D}T${hhmm}:00`).getTime(),
+      ...extra,
+    };
+  };
+  const voce = (over = {}) => ({
+    key: 'x', dateStr: D, ora_prevista: '08:00', ora_ricalcolata: null, stato: 'prevista', ...over,
+  });
+  const esitoPresa = (esito, extra = {}) => ({
+    chiave: 'x', farmaco_id: 1, data: D, dose_numero: 1, esito, causa: 'mini', op: 'presa', presa: true, ...extra,
+  });
+
+  it('oltre T + n una dose non registrata e da registrare; prima no', () => {
+    expect(statoCard(voce(), ctx('08:59'))).toBe('in_ritardo');
+    expect(statoCard(voce(), ctx('09:00'))).toBe('da_registrare');
+  });
+
+  it('un esito in corso o da verificare viene prima di da registrare: nessuna scelta', () => {
+    // SENTINEL_S2B_PIN_ESITO_PRIMA
+    expect(statoCard(voce(), ctx('12:00', { esito: esitoPresa('da_verificare') }))).toBe('bloccata');
+    expect(statoCard(voce(), ctx('12:00', { esito: esitoPresa('in_corso') }))).toBe('bloccata');
+  });
+
+  it('una presa non registrata dentro T + n resta com e, oltre ha le tre scelte', () => {
+    expect(statoCard(voce(), ctx('08:30', { esito: esitoPresa('non_registrata') }))).toBe('bloccata');
+    expect(statoCard(voce(), ctx('09:30', { esito: esitoPresa('non_registrata') }))).toBe('da_registrare');
+  });
+
+  it('col Mini che non risponde una dose da prendere e della copia, mai in ritardo prossima o in attesa', () => {
+    // SENTINEL_S2B_PIN_COPIA_NEUTRA
+    expect(statoCard(voce({ ora_prevista: '08:40' }), ctx('09:00', { copia: true }))).toBe('copia');
+    expect(statoCard(voce({ ora_prevista: '09:10' }), ctx('09:00', { copia: true }))).toBe('copia');
+    expect(statoCard(voce({ ora_prevista: '12:00' }), ctx('09:00', { copia: true }))).toBe('copia');
+    // past T + n the copy too shows the dose to register
+    expect(statoCard(voce(), ctx('10:00', { copia: true }))).toBe('da_registrare');
+  });
+
+  it('presa, saltata e sospesa restano quello che sono', () => {
+    for (const stato of ['presa', 'saltata', 'sospesa']) {
+      expect(statoCard(voce({ stato }), ctx('23:00', { copia: true }))).toBe(stato);
+    }
+  });
+});
 
 // Minimal entry factory — only the fields uiState reads from.
 // Note (9-A): `ora_ricalcolata` shape is now ISO 'YYYY-MM-DDTHH:MM' (§6.18 fix

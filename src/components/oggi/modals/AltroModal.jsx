@@ -5,12 +5,13 @@
 // Offers three actions:
 //   1. Saltata   → thunk `salta(entryKey)` (no override)
 //   2. Sospesa   → thunk `sospendi(entryKey)`
-//   3. L'ho presa alle...  → time picker submode → thunk
-//        `presa(entryKey, { dataEffettiva: entry.dateStr, oraEffettiva: customTime })`
+//   3. L'ho presa alle...  → the one clock (OrologioPresa, S2b) → the caller's
+//        `onSetTime(entry, { dataEffettiva, oraEffettiva })`
 //
 // 1:1 port of `AltroModal` from pharmatimer_oggi_v5.jsx (lines 570-645),
-// femminine rename (isPreso→isPresa dropped here: not applicable) plus
-// AMB-7c-1.I cross-day hint above the time picker.
+// femminine rename (isPreso→isPresa dropped here: not applicable). The
+// AMB-7c-1.I cross-day hint is gone with S2b: the clock names the day on its
+// own buttons, "Ieri" and "Oggi" with their date (decision 18).
 //
 // Theme source: useTheme() from AppContext (AMB-7a.C), NOT a prop.
 // Close pattern: overlay-click (outer div onClick where target===currentTarget)
@@ -29,7 +30,8 @@ import { useState } from 'react';
 import { useTheme } from '../../../hooks/useTheme.js';
 import { useModalA11y } from '../../../hooks/useModalA11y.js';
 import { IconX, IconClock, IconPause } from '../../shared/Icons.jsx';
-import { crossDayHint } from './_crossDayHint.js';
+import { effHHMM } from '../../../utils/uiState.js';
+import { OrologioPresa } from './OrologioPresa.jsx';
 
 const LABEL_ID = 'altro-modal-title';
 
@@ -39,18 +41,23 @@ const LABEL_ID = 'altro-modal-title';
  *   todayStr: string,
  *   onSaltata: (entry: import('../../../domain/types.js').PlanEntry) => void,
  *   onSospesa: (entry: import('../../../domain/types.js').PlanEntry) => void,
- *   onSetTime: (entry: import('../../../domain/types.js').PlanEntry, hhmm: string) => void,
+ *   onSetTime: (entry: import('../../../domain/types.js').PlanEntry,
+ *     scelta: {dataEffettiva: string, oraEffettiva: string}) => void,
  *   onClose: () => void,
  *   triggerRef?: { current: HTMLElement | null } | null,
  *   soloOra?: boolean,
- *   oraIniziale?: string | null,
- *   dataRegistrazione?: string | null,
+ *   iniziale?: {dateStr: string, hhmm: string} | null,
+ *   adesso?: () => Date,
  * }} props
  *
- * S2a, choice 3 A: `soloOra` opens straight on the clock ("Registra con
- * l'ora" after a presa not registered or refused), with `oraIniziale` the
- * time frozen at the tap and `dataRegistrazione` the DAY of the tap, which
- * the hint above the clock names when it is not today. "Indietro" closes.
+ * S2b: "L'ho presa alle..." opens the one clock (OrologioPresa), with
+ * nothing chosen (decision 21) -- the day too (decision 18) -- and hands the
+ * chosen day and hour to `onSetTime`.
+ *
+ * S2a, choice 3 A, and decision 13: `soloOra` opens straight on the clock
+ * ("Registra con l'ora" after a presa not registered or refused), with
+ * `iniziale` the day and the hour of the tap, chosen and visible. "Indietro"
+ * closes.
  */
 export function AltroModal({
   entry,
@@ -61,13 +68,11 @@ export function AltroModal({
   onClose,
   triggerRef = null,
   soloOra = false,
-  oraIniziale = null,
-  dataRegistrazione = null,
+  iniziale = null,
+  adesso = undefined,
 }) {
   const { tokens: t } = useTheme();
-  const initialTime = oraIniziale || entry?.ora_ricalcolata || entry?.ora_prevista || '08:00';
   const [mode, setMode] = useState(soloOra ? 'timepick' : 'choose');
-  const [customTime, setCustomTime] = useState(initialTime);
 
   const { containerRef, modalProps } = useModalA11y({
     isOpen: !!entry,
@@ -78,7 +83,6 @@ export function AltroModal({
 
   if (!entry) return null;
   const f = entry.farmaco;
-  const hint = crossDayHint(dataRegistrazione || entry.dateStr, todayStr);
 
   return (
     <div
@@ -109,7 +113,7 @@ export function AltroModal({
         </div>
 
         <p className="text-xs mb-4" style={{ color: t.textSecondary }}>
-          Dose prevista alle {entry.ora_ricalcolata || entry.ora_prevista}
+          Dose prevista alle {effHHMM(entry)}
         </p>
 
         {mode === 'choose' ? (
@@ -162,48 +166,16 @@ export function AltroModal({
             </button>
           </div>
         ) : (
-          <div>
-            {hint && (
-              <p
-                className="text-xs mb-2 text-center"
-                style={{ color: t.warnTx }}
-                data-testid="cross-day-hint"
-              >
-                {hint}
-              </p>
-            )}
-            <div
-              className="flex items-center justify-center gap-4 mb-5 py-4 rounded-xl"
-              style={{ background: t.grayBg }}
-            >
-              <input
-                type="time"
-                value={customTime}
-                onChange={(e) => setCustomTime(e.target.value)}
-                aria-label="Orario di assunzione"
-                className="text-3xl font-bold text-center bg-transparent border-none outline-none"
-                style={{ color: t.textPrimary, fontVariantNumeric: 'tabular-nums' }}
-              />
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => (soloOra ? onClose() : setMode('choose'))}
-                className="flex-1 py-3 rounded-xl text-sm font-medium transition-all active:scale-95"
-                style={{ background: t.grayBg, color: t.textSecondary }}
-              >
-                Indietro
-              </button>
-              <button
-                type="button"
-                onClick={() => { onSetTime(entry, customTime); onClose(); }}
-                className="flex-1 py-3 rounded-xl text-sm font-semibold transition-all active:scale-95"
-                style={{ background: t.blue, color: '#FFF' }}
-              >
-                Registra assunzione
-              </button>
-            </div>
-          </div>
+          <OrologioPresa
+            oggiStr={todayStr}
+            iniziale={iniziale}
+            adesso={adesso}
+            onIndietro={() => (soloOra ? onClose() : setMode('choose'))}
+            onConferma={(dataEffettiva, oraEffettiva) => {
+              onSetTime(entry, { dataEffettiva, oraEffettiva });
+              onClose();
+            }}
+          />
         )}
       </div>
     </div>

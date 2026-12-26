@@ -3,24 +3,15 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- S2a, la registrazione col Mini irraggiungibile
-2026-12-20. Decisione 1 e vincoli della 11 (2 e 3 misurate a F1); scelte
-1, 3, 4, 7 e 8 A di F1, fermata 1 e fermata 2 A. Niente deploy ne Mini.
-- La registrazione va in linea: niente coda, niente invio da solo. Se
-  fallisce, rilettura della dose e sonda (captive.apple.com); esito per
-  dose: non registrata (mai partita, o lo dice il Mini), rifiutata, da
-  verificare. Mai "non registrata" a richiesta aperta o entro W + 60 s.
-- Card bloccata (niente PRESA, Altro, recupero, timer, promemoria del
-  worker) se da verificare e, per una presa, non registrata o rifiutata;
-  "Registra con l'ora" rifa la presa con ora e giorno del tocco.
-- Le rimaste della coda vecchia in cima a Oggi: "Invia adesso" solo per le
-  aggiunte, dopo rilettura; annullamenti e recuperi solo "Elimina".
-- S2b (condizione 5, decisioni 3 e 5; scelte 2, 5 e 6) in sessione sua,
-  prima di D1. Mostra anche gli esiti delle dosi uscite dal piano: S2a non
-  li toglie, deviazione da F1 2.1 per M2 (fermata 2 A del 20/12).
-  D1 porta `167b580`, le parti 2-4 di `b6f8a6c`, S2a e S2b.
-- Prima di D1, a Roberto: account e controllo nel monitor, e la riga
-  `MONITOR_URL=https://...` nel `.env.dev` del Mini, mai nel repo.
+## Ultima sessione -- S2b, la condizione 5 e le dosi dei giorni passati
+2026-12-26: decisioni 1-3, 5 e 13-22, risposte a F1 e alla fermata 1. Niente
+deploy ne Mini. Oltre T+n una dose non registrata sta in cima, "Da registrare",
+senza PRESA ne recupero; un orologio solo, giorno e ora da scegliere; la copia
+del telefono con la sua eta; gli esiti delle dosi uscite dal piano in cima; la
+dose dopo a intervallo non perde PRESA ne torna da prendere oltre T+n. Rilievi
+1, 2, 5 e 6 di S2 fatti. D1 porta `167b580`, le parti 2-4 di `b6f8a6c`, S2a e
+S2b; prima, a Roberto: account nel monitor e `MONITOR_URL=https://...` nel
+`.env.dev` del Mini, mai nel repo.
 
 ## In esercizio
 - 13/11: canale Web Push in produzione dal 06/10; dalle 13:18 codice
@@ -47,6 +38,15 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
    reali dalla presa contro 450, e col canale anche ad app chiusa. Oggi
    irraggiungibile: **va chiuso prima che entri un farmaco a intervallo con
    un minimo.** Rimedio non deciso; la sonda diventa un pin, rosso prima.
+9. [aperta] **La dose che varia** (decisione 24 del 26/12): farmaci come il
+   Cumadin cambiano dose per la dieta o per il medico. L'app mostra la dose da
+   prendere e la cambia con una funzione semplice; il cambio vale dalla presa
+   in corso, compresa, in avanti, che si registra con la dose indicata, e le
+   precedenti restano com'erano; ogni cambio va in un log. Sessione sua, dopo
+   D1, prima di S3 e delle prese vere; posto deciso dalla consulenza su delega.
+10. [aperta] **n provvisorio: 60 minuti, uno per tutti i farmaci** (decisione
+    15, `N_DA_REGISTRARE_MIN`). Prima delle prese vere lo sostituisce quello
+    del medico o del farmacista, farmaco per farmaco.
 3. [aperta] **targa annidata nel batch, forma (a) decisa** (M3). Meccanico e
    wire-neutro: `client_op_id` opzionale e ignorato nel modello del ricalcolo,
    e R4 di `ApiRepository.contratto.test.js` perde `it.fails`.

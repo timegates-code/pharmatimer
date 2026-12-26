@@ -166,18 +166,76 @@ export function salvaAvviso(fatti, now = () => new Date().toISOString()) {
 }
 
 /**
+ * S2b, rilievo 6 of S2: the notices the store could NOT persist, kept in
+ * memory so that the card shows them in this session, until "Ho letto". Only
+ * the registration in line puts a notice here: the presa is registered and
+ * nothing waits to be redelivered, so without this the notice of "due dosi
+ * molto vicine" was lost in silence when localStorage failed. An app closed
+ * before "Ho letto" loses it: the declared limit. `salvaAvviso` keeps its
+ * contract -- false means NOT persisted -- so the old queue still does not
+ * drop on it. SENTINEL_S2B_AVVISO_IN_MEMORIA
+ */
+const inMemoria = new Map();
+
+/**
+ * Keep ONE notice in memory, after `salvaAvviso` failed. Never throws.
+ * @param {object} fatti the facts of salvaAvviso; only client_op_id is required
+ * @param {() => string} [now]
+ * @returns {boolean} true when the notice is kept
+ */
+export function tieniAvvisoInMemoria(fatti, now = () => new Date().toISOString()) {
+  if (!fatti || typeof fatti.client_op_id !== 'string' || fatti.client_op_id.trim() === '') return false;
+  const record = {
+    client_op_id: fatti.client_op_id,
+    farmaco_nome: typeof fatti.farmaco_nome === 'string' ? fatti.farmaco_nome : null,
+    dose_numero: fatti.dose_numero ?? null,
+    data: fatti.data ?? null,
+    ora_tocco: fatti.ora_tocco ?? null,
+    op: fatti.op ?? null,
+    motivo: fatti.motivo ?? null,
+    creato_at: now(),
+  };
+  if (fatti.dettagli && typeof fatti.dettagli === 'object' && !Array.isArray(fatti.dettagli)) {
+    record.dettagli = { ...fatti.dettagli };
+  }
+  inMemoria.set(record.client_op_id, record);
+  return true;
+}
+
+/** For the tests: forget the notices kept in memory. */
+export function svuotaAvvisiInMemoria() {
+  inMemoria.clear();
+}
+
+/** The persisted notices, with the ones kept in memory that are not among them. */
+function conLaMemoria(avvisi) {
+  const visti = new Set(avvisi.map((a) => a.client_op_id));
+  for (const r of inMemoria.values()) {
+    if (!visti.has(r.client_op_id)) avvisi.push({ ...r });
+  }
+  avvisi.sort((a, b) => {
+    const ta = typeof a.creato_at === 'string' ? a.creato_at : '';
+    const tb = typeof b.creato_at === 'string' ? b.creato_at : '';
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    return a.client_op_id < b.client_op_id ? -1 : 1;
+  });
+  return avvisi;
+}
+
+/**
  * List every readable notice, oldest first. Never throws.
  *
  * A corrupt entry is SKIPPED, not fatal: Q-LETTO-4=A chose one key per targa
  * precisely so that a single parse failure costs one notice and not all of
  * them. Ordering is by `creato_at` and then by key, so it is total and stable
- * even when two notices share a timestamp.
+ * even when two notices share a timestamp. S2b: the notices kept in memory
+ * join the list, also when the store is unavailable.
  *
  * @returns {object[]}
  */
 export function elencaAvvisi() {
   const ls = magazzino();
-  if (!ls) return [];
+  if (!ls) return conLaMemoria([]);
 
   const chiavi = [];
   try {
@@ -188,7 +246,7 @@ export function elencaAvvisi() {
       }
     }
   } catch {
-    return [];
+    return conLaMemoria([]);
   }
 
   const avvisi = [];
@@ -211,13 +269,7 @@ export function elencaAvvisi() {
     avvisi.push(record);
   }
 
-  avvisi.sort((a, b) => {
-    const ta = typeof a.creato_at === 'string' ? a.creato_at : '';
-    const tb = typeof b.creato_at === 'string' ? b.creato_at : '';
-    if (ta !== tb) return ta < tb ? -1 : 1;
-    return a.client_op_id < b.client_op_id ? -1 : 1;
-  });
-  return avvisi;
+  return conLaMemoria(avvisi);
 }
 
 /**
@@ -232,6 +284,7 @@ export function elencaAvvisi() {
  */
 export function rimuoviAvviso(clientOpId) {
   if (typeof clientOpId !== 'string' || clientOpId.trim() === '') return false;
+  inMemoria.delete(clientOpId);
   const ls = magazzino();
   if (!ls) return false;
   try {

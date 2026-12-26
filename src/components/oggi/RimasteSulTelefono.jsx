@@ -24,10 +24,10 @@ import {
   testoRimasta,
   testoEsitoRimasta,
   testoConfermaEliminaPresa,
+  testoNonSiInvia,
   RIMASTE_INVIA,
   RIMASTE_ELIMINA,
   RIMASTE_CONFERMA_TITOLO,
-  RIMASTE_NON_SI_INVIA,
 } from '../../utils/testi.js';
 
 const OP_INVIABILI = Object.freeze(['presa', 'salta', 'sospendi']);
@@ -126,7 +126,8 @@ export default function RimasteSulTelefono() {
             </div>
             {!inviabile && (
               <p className="text-xs mt-1" style={{ color: t.textSecondary }} data-testid="rimasta-non-si-invia">
-                {RIMASTE_NON_SI_INVIA}
+                {/* S2b, rilievo 5: the text names the gesture. */}
+                {testoNonSiInvia(el.op)}
               </p>
             )}
             {esito && (

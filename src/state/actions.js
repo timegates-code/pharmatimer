@@ -31,11 +31,14 @@ import {
   GET_FARMACI_SOLO_ATTIVI,
   // SENTINEL_S2A_IMPORT_THROTTLE
   RILETTURA_THROTTLE_MS,
+  // SENTINEL_S2B_IMPORT_ACTIONS
+  N_DA_REGISTRARE_MIN,
 } from '../domain/constants.js';
-import { selectToday, selectProfiloById } from './selectors.js';
+import { chiaviDaRegistrare } from '../domain/daRegistrare.js';
+import { selectToday, selectProfiloById, selectEntryByKey } from './selectors.js';
 import { commitApplyResult } from './applyHelper.js';
 // SENTINEL_QTIRANTE_IMPORT_ACTIONS
-import { raccogliCoda } from './coda.js';
+import { raccogliCoda, raccogliStatoCopia } from './coda.js';
 // SENTINEL_S2A_IMPORT_ACTIONS
 import { creaGestoreEsiti } from './esiti.js';
 import {
@@ -43,6 +46,7 @@ import {
   CAUSE,
   chiaveEsito,
   bloccaCard,
+  valoriDellaDose,
 } from '../domain/esitoRegistrazione.js';
 import { rescheduleAllNotifications } from '../services/notifications.js';
 
@@ -336,25 +340,45 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     }
   }
 
+  /**
+   * SENTINEL_S2B_STESSO_GESTO -- true when the outcome on the dose is the one
+   * of the gesture whose request just ended: the same targa. An outcome
+   * without a targa (the presa of "Correggi a presa", written before anything
+   * left) belongs to no request.
+   */
+  function stessoGesto(e, evento) {
+    return Boolean(e) && typeof e.client_op_id === 'string' && e.client_op_id === evento.client_op_id;
+  }
+
   // The late end of a request that outlived W (SyncRepository,
   // SENTINEL_S2A_RICHIESTA_APERTA). Subscribed once, at the first init.
+  // SENTINEL_S2B_FINE_TARDIVA -- S2b, answer to the first closing of
+  // 2026-12-26: the late end touches only the outcome of its own gesture. On
+  // the outcome of another gesture -- the presa of "Correggi a presa" behind
+  // its /undo -- it neither removes nor changes anything: the reread and the
+  // plan start again.
   function ascoltaEsitiTardivi() {
     if (ascoltoAttivo || typeof repo.ascoltaEsiti !== 'function') return;
     ascoltoAttivo = true;
     repo.ascoltaEsiti((evento) => {
       if (!evento || typeof evento.chiave !== 'string') return;
+      // 'chiusa': rule 4.1 B, the next reread decides after the margin.
+      if (evento.tipo !== 'registrata' && evento.tipo !== 'rifiutata') return;
+      const e = esiti.tutti()[evento.chiave];
+      if (!stessoGesto(e, evento)) {
+        void rileggiEsiti({ forza: true });
+        void rebuildPlan().catch(() => {});
+        void raccogliCoda({ dispatch, repo });
+        return;
+      }
       if (evento.tipo === 'registrata') {
         esiti.rimuovi([evento.chiave]);
         void rebuildPlan().catch(() => {});
         void raccogliCoda({ dispatch, repo });
         return;
       }
-      if (evento.tipo === 'rifiutata') {
-        const e = esiti.tutti()[evento.chiave];
-        if (e) esiti.imposta([{ ...e, esito: ESITI.RIFIUTATA, causa: evento.causa }]);
-        void rileggiEsiti({ forza: true });
-      }
-      // 'chiusa': rule 4.1 B, the next reread decides after the margin.
+      esiti.imposta([{ ...e, esito: ESITI.RIFIUTATA, causa: evento.causa }]);
+      void rileggiEsiti({ forza: true });
     });
   }
 
@@ -433,6 +457,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
         stato_mini: null,
         ora_mini: null,
         quando_ms: Date.now(),
+        ...valoriDellaDose(riga),
       };
       esiti.imposta([rec]);
       const r =
@@ -502,6 +527,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const startDate = addDays(today, -PLAN_DAYS_BEFORE);
       const endDate = addDays(today, PLAN_DAYS_AFTER);
       const logAssunzioni = await repo.getLogByRange(startDate, endDate);
+      // SENTINEL_S2B_COPIA_ALL_APERTURA
+      // S2b, decision 1 and 19: the reads above may have fallen on the copy.
+      // The latch and the age of the copy reach the state here, after them:
+      // the collection at the top of init ran before any request.
+      raccogliStatoCopia({ dispatch, repo });
 
       const plan = buildMultiDayPlan({
         profilo: profiloAttivo,
@@ -629,6 +659,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const startDate = addDays(today, -PLAN_DAYS_BEFORE);
       const endDate = addDays(today, PLAN_DAYS_AFTER);
       const logAssunzioni = await repo.getLogByRange(startDate, endDate);
+      raccogliStatoCopia({ dispatch, repo });
       const plan = buildMultiDayPlan({
         profilo: state.profiloAttivo,
         farmaci: state.farmaci,
@@ -677,12 +708,34 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     return result;
   }
 
+  // SENTINEL_S2B_CONTESTO_GESTO
+  // S2b: the instant of the gesture -- the same "now" as the cards
+  // (resolveNow) -- and the doses past T + n that a gesture on another dose
+  // must not change (decision 16). The target itself is left out: a PRESA
+  // tapped while its T + n expires is registered.
+  function contestoGesto(escludi) {
+    const stato = getState();
+    const adessoMs = resolveNow(stato).date.getTime();
+    const protette = chiaviDaRegistrare(stato.plan, adessoMs, { escludi, nMin: N_DA_REGISTRARE_MIN });
+    // SENTINEL_S2B_PROTETTE_INCERTE -- answer to the first closing of
+    // 2026-12-26: a dose whose own request is still uncertain (in corso or da
+    // verificare) gets no new request from another gesture -- no saltata from
+    // the autoSkip, no recalculation -- and its own registration decides.
+    for (const [chiave, e] of Object.entries(esiti.tutti())) {
+      if (chiave !== escludi && e && (e.esito === ESITI.IN_CORSO || e.esito === ESITI.DA_VERIFICARE)) {
+        protette.add(chiave);
+      }
+    }
+    return { adessoMs, nMin: N_DA_REGISTRARE_MIN, protette };
+  }
+
   async function presa(entryKey, override = undefined) {
     const { dateStr, hhmm } = resolveNow(getState());
     const input = {
       entryKey,
       dataEffettiva: override?.dataEffettiva ?? dateStr,
       oraEffettiva: override?.oraEffettiva ?? hhmm,
+      ...contestoGesto(entryKey),
     };
     const result = await applica({
       domainCall: (plan) => applyAssunzione(plan, input),
@@ -696,8 +749,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   async function salta(entryKey, override = undefined) {
     // override reserved for API symmetry; applySalto does not consume it today.
     void override;
+    const { protette } = contestoGesto(entryKey);
     const result = await applica({
-      domainCall: (plan) => applySalto(plan, entryKey),
+      domainCall: (plan) => applySalto(plan, entryKey, { protette }),
       op: 'salta',
     }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.2
@@ -723,11 +777,215 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   }
 
   async function ripristina(entryKey, to) {
+    const { protette } = contestoGesto(entryKey);
     const result = await applica({
-      domainCall: (plan) => applyRipristino(plan, entryKey, to),
+      domainCall: (plan) => applyRipristino(plan, entryKey, to, { protette }),
       op: 'ripristina',
     }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.5
+    return result;
+  }
+
+  // SENTINEL_S2B_CORREGGI_A_PRESA
+  // Decision 22, choice 2 A of 2026-12-26 and the answer to F1: a saltata
+  // becomes a presa through the only road the Mini accepts. In order:
+  //   1. the outcome of the presa is written FIRST, in flight, with the day and
+  //      the hour the person chose: an app closed halfway finds it at the
+  //      opening, "da verificare", never lost (M2);
+  //   2. the dose is reread from the Mini: /undo removes a presa too, so the
+  //      road goes on only when the Mini holds the dose saltata or open. A
+  //      Mini that holds it presa or sospesa shows itself; a Mini that does
+  //      not answer leaves the presa "non registrata", since it never left;
+  //   3. /undo of the saltata, as a step without an outcome of its own: if it
+  //      fails, the presa does not leave, and its card says so -- also when
+  //      the dose is still saltata;
+  //   4. /presa, as every presa of S2a.
+  // "Registra con l'ora" redoes it through the same road (OggiView), and so
+  // does the presa of a dose out of the plan (registraFuoriPiano): then the
+  // two steps run on a plan of one entry built from its outcome, and the plan
+  // of Oggi is not touched.
+  async function correggiAPresa(entryKey, scelta) {
+    return stradaDellaPresa(entryKey, scelta, null);
+  }
+
+  async function stradaDellaPresa(entryKey, { dataEffettiva, oraEffettiva }, voceFuori) {
+    const entry = voceFuori ?? selectEntryByKey(getState(), entryKey);
+    if (!entry) return { ok: false };
+    const dose = {
+      farmaco_id: entry.farmaco.id,
+      data: entry.dateStr,
+      dose_numero: entry.orario.dose_numero,
+    };
+    const base = {
+      chiave: entryKey,
+      ...dose,
+      causa: null,
+      op: 'presa',
+      presa: true,
+      ora_tocco: `${dataEffettiva}T${oraEffettiva}:00`,
+      bersaglio: { stato: 'presa' },
+      ultima_risposta_ms: null,
+      tailscale: false,
+      stato_mini: null,
+      ora_mini: null,
+      ...valoriDellaDose(entry),
+    };
+    esiti.segnaInVolo(entryKey);
+    esiti.imposta([{ ...base, esito: ESITI.IN_CORSO, inviata_ms: Date.now(), quando_ms: Date.now() }]);
+
+    async function nonPartita(causa, extra = {}) {
+      esiti.fineVolo(entryKey);
+      esiti.imposta([{
+        ...base, esito: ESITI.NON_REGISTRATA, causa, inviata_ms: null, quando_ms: Date.now(), ...extra,
+      }]);
+      await raccogliCoda({ dispatch, repo });
+      try {
+        await rebuildPlan();
+      } catch {
+        // advisory only
+      }
+      return { ok: false };
+    }
+
+    // SENTINEL_S2B_PRESA_DA_VERIFICARE -- the presa behind an uncertain
+    // /undo: "da verificare", with the send of the /undo as its own, so that
+    // rule 4.1 B counts W + margin from there, also after a restart. The
+    // record carries no targa: the late end of the /undo does not touch it.
+    async function daVerificare(fallito, partenzaUndo) {
+      esiti.fineVolo(entryKey);
+      const incerto = fallito && fallito.esito === ESITI.DA_VERIFICARE ? fallito : null;
+      esiti.imposta([{
+        ...base,
+        esito: ESITI.DA_VERIFICARE,
+        causa: incerto ? incerto.causa : CAUSE.APERTA,
+        inviata_ms: incerto && Number.isFinite(incerto.inviata_ms) ? incerto.inviata_ms : partenzaUndo,
+        ultima_risposta_ms: incerto ? (incerto.ultima_risposta_ms ?? null) : null,
+        tailscale: incerto ? incerto.tailscale === true : false,
+        quando_ms: Date.now(),
+      }]);
+      await raccogliCoda({ dispatch, repo });
+      try {
+        await rebuildPlan();
+      } catch {
+        // advisory only
+      }
+      return { ok: false };
+    }
+
+    let saltataSulMini = entry.stato === 'saltata';
+    if (typeof repo.leggiDoseDalMini === 'function') {
+      const lettura = await repo.leggiDoseDalMini(dose);
+      if (!lettura || !lettura.risposto) return nonPartita(CAUSE.NON_PARTITA);
+      const riga = lettura.riga;
+      if (riga && (riga.stato === 'presa' || riga.stato === 'sospesa')) {
+        return nonPartita(CAUSE.CHIUSA, { stato_mini: riga.stato, ora_mini: riga.ora_effettiva ?? null });
+      }
+      saltataSulMini = Boolean(riga) && riga.stato === 'saltata';
+    }
+
+    if (!voceFuori && saltataSulMini && selectEntryByKey(getState(), entryKey)?.stato !== 'saltata') {
+      // The plan is behind the Mini: rebuilt, so that the undo starts from the
+      // dose the Mini holds.
+      try {
+        await rebuildPlan();
+      } catch {
+        // advisory only
+      }
+      if (selectEntryByKey(getState(), entryKey)?.stato !== 'saltata') return nonPartita(CAUSE.ALTRO);
+    }
+
+    if (saltataSulMini) {
+      const { protette } = contestoGesto(entryKey);
+      const partenzaUndo = Date.now();
+      const passo = await applica({
+        domainCall: (plan) => applyRipristino(plan, entryKey, 'attiva', { protette }),
+        op: 'ripristina',
+        rendiFallimento: true,
+        ...(voceFuori ? { fuoriPiano: true, pianoDelGesto: [{ ...voceFuori, stato: 'saltata' }] } : {}),
+      }, null);
+      if (!passo || !passo.ok) {
+        const fallito = Array.isArray(passo?.esitiFalliti) ? passo.esitiFalliti[0] : null;
+        // The /undo never left: the phone was offline, or the gesture stopped
+        // before it. The presa is "non registrata" for certain.
+        if (fallito && fallito.esito === ESITI.NON_REGISTRATA) {
+          return nonPartita(fallito.causa === CAUSE.OFFLINE ? CAUSE.OFFLINE : CAUSE.NON_PARTITA);
+        }
+        // Refused at once: the Mini answered NO, nothing is left open.
+        if (fallito && fallito.esito === ESITI.RIFIUTATA) {
+          return nonPartita(fallito.causa !== CAUSE.CHIUSA ? fallito.causa : CAUSE.ALTRO);
+        }
+        // SENTINEL_S2B_UNDO_INCERTO
+        // The /undo LEFT and its end is not known -- open past W, a 5xx, no
+        // answer -- or the reread found it done while its request may still
+        // be open. /undo removes a presa too: until rule 4.1 B decides, from
+        // the send of the /undo, the presa is "da verificare", with no choice
+        // (answer to the first closing of 2026-12-26).
+        if (passo && passo.code === 'REGISTRAZIONE') return daVerificare(fallito, partenzaUndo);
+        return nonPartita(CAUSE.ALTRO);
+      }
+    }
+
+    esiti.fineVolo(entryKey);
+    if (!voceFuori) return presa(entryKey, { dataEffettiva, oraEffettiva });
+    const aperta = { ...voceFuori, stato: voceFuori.ora_ricalcolata ? 'ricalcolata' : 'prevista' };
+    const result = await applica({
+      domainCall: (plan) => applyAssunzione(plan, { entryKey, dataEffettiva, oraEffettiva }),
+      op: 'presa',
+      fuoriPiano: true,
+      pianoDelGesto: [aperta],
+    }, entryKey);
+    maybeReschedule(getState());
+    return result;
+  }
+
+  // SENTINEL_S2B_REGISTRA_FUORI_PIANO
+  // Decisions 14 and 17: an outcome of a dose that left the plan -- a day
+  // before yesterday, a farmaco gone -- is registered on a plan of ONE entry
+  // built from the outcome, with the values of the dose it carries since its
+  // birth: no autoSkip, no recalculation, and the plan of Oggi is not touched.
+  // A presa goes through the road of "Correggi a presa".
+  function voceDallEsito(e) {
+    const stato = getState();
+    const farmaco = (stato.farmaci || []).find((f) => f.id === e.farmaco_id) ?? {
+      id: e.farmaco_id, nome: 'Farmaco', tipo_frequenza: 'fisso', intervallo_ore: null,
+    };
+    const orario =
+      (stato.orari || []).find((o) => o.farmaco_id === e.farmaco_id && o.dose_numero === e.dose_numero) ??
+      { farmaco_id: e.farmaco_id, dose_numero: e.dose_numero };
+    return {
+      key: e.chiave,
+      dateStr: e.data,
+      farmaco,
+      orario,
+      ora_prevista: e.ora_prevista ?? null,
+      ora_ricalcolata: e.ora_ricalcolata ?? null,
+      ora_ricalcolata_originale: e.ora_ricalcolata ?? null,
+      ora_effettiva: null,
+      delta_minuti: null,
+      gap_minuti: e.gap_minuti ?? 0,
+      gap_originale: e.gap_minuti ?? 0,
+      recupero_minuti: e.recupero_minuti ?? 0,
+      stato: e.ora_ricalcolata ? 'ricalcolata' : 'prevista',
+      dose_prec_saltata: false,
+    };
+  }
+
+  async function registraFuoriPiano(chiave, gesto, scelta = {}) {
+    const e = esiti.tutti()[chiave];
+    if (!e) return { ok: false };
+    const voce = voceDallEsito(e);
+    if (gesto === 'presa') return stradaDellaPresa(chiave, scelta, voce);
+    let domainCall;
+    if (gesto === 'salta') domainCall = (plan) => applySalto(plan, chiave);
+    else if (gesto === 'sospendi') domainCall = (plan) => applySospensione(plan, chiave);
+    else return { ok: false };
+    const result = await applica({
+      domainCall,
+      op: gesto,
+      fuoriPiano: true,
+      pianoDelGesto: [voce],
+    }, chiave);
+    maybeReschedule(getState());
     return result;
   }
 
@@ -746,8 +1004,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       return { ok: false };
     }
     const entryKey = stack[stack.length - 1];
+    const { adessoMs, nMin } = contestoGesto(entryKey);
     const result = await applica({
-      domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey),
+      domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey, { adessoMs, nMin }),
       op: 'annullaUltima',
       popPresoKey: true,
     }, entryKey);
@@ -769,8 +1028,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
    * consumers read state.error.code to surface the banner.
    */
   async function annullaAssunzione(entryKey) {
+    const { adessoMs, nMin } = contestoGesto(entryKey);
     const result = await applica({
-      domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey),
+      domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey, { adessoMs, nMin }),
       op: 'annullaAssunzione',
     }, entryKey);
     if (result.ok) {
@@ -1133,6 +1393,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const startDate = addDays(today, -PLAN_DAYS_BEFORE);
     const endDate = addDays(today, PLAN_DAYS_AFTER);
     const logAssunzioni = await repo.getLogByRange(startDate, endDate);
+    raccogliStatoCopia({ dispatch, repo });
     const plan = buildMultiDayPlan({
       profilo: targetProfilo,
       farmaci: targetFarmaci,
@@ -1521,6 +1782,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     inviaRimasta,
     eliminaRimasta,
     hoLetto,
+    // SENTINEL_S2B_BAG
+    correggiAPresa,
+    registraFuoriPiano,
     // Client of the reminder channel, step 2.
     rinnovaCanale,
     accendiCanale,

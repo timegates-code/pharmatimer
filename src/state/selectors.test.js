@@ -77,11 +77,14 @@ describe('selectCountersForDay', () => {
   });
 
   it('treats ricalcolata as pending and uses ora_ricalcolata for the temporal check', () => {
+    // S2b: ora_ricalcolata in its production form, ISO 'YYYY-MM-DDTHH:MM'
+    // (recalc.js since 9-A); the old fixture carried a bare 'HH:MM'. The
+    // recalculated 09:30 is late but inside T + n; the planned 10:30 would
+    // read "prossima": the check reads the recalculated hour.
     const plan = [
-      // ricalcolata way in the past → inRitardo
       mkEntry({
         key: 'a', stato: 'ricalcolata',
-        ora_prevista: '09:00', ora_ricalcolata: '08:00',
+        ora_prevista: '10:30', ora_ricalcolata: '2026-04-19T09:30',
       }),
       // prevista in the future → restanti
       mkEntry({ key: 'b', stato: 'prevista', ora_prevista: '11:00' }),
@@ -89,6 +92,39 @@ describe('selectCountersForDay', () => {
     const out = selectCountersForDay(mkState(plan), '2026-04-19', REF);
     expect(out.inRitardo).toBe(1);
     expect(out.restanti).toBe(1);
+  });
+
+  it('scelta 9 A: una ricalcolata conta nel tra X dalla sua ora ricalcolata', () => {
+    // SENTINEL_S2B_PIN_CONTATORI_ISO -- before S2b the ISO hour read as NaN,
+    // and a recalculated dose was never next nor late.
+    const plan = [
+      mkEntry({ key: 'a', stato: 'ricalcolata', ora_prevista: '13:00', ora_ricalcolata: '2026-04-19T10:40' }),
+    ];
+    const out = selectCountersForDay(mkState(plan), '2026-04-19', REF);
+    expect(out.prossimoIn).toBe(40);
+  });
+
+  it('S2b: una dose oltre T + n non e in ritardo ne restante ne prossima', () => {
+    // SENTINEL_S2B_PIN_CONTATORI_DA_REGISTRARE
+    const plan = [
+      mkEntry({ key: 'a', ora_prevista: '08:59' }), // T + 60 = 09:59 < 10:00: da registrare
+      mkEntry({ key: 'b', ora_prevista: '09:01' }), // T + 60 = 10:01: in ritardo
+    ];
+    const out = selectCountersForDay(mkState(plan), '2026-04-19', REF);
+    expect(out.inRitardo).toBe(1);
+    expect(out.restanti).toBe(0);
+    expect(out.prossimoIn).toBeNull();
+  });
+
+  it('S2b: una dose della copia conta fra le restanti, mai in ritardo ne prossima', () => {
+    const plan = [
+      mkEntry({ key: 'a', ora_prevista: '09:30' }),
+      mkEntry({ key: 'b', ora_prevista: '10:20' }),
+    ];
+    const out = selectCountersForDay({ ...mkState(plan), senzaCollegamento: true }, '2026-04-19', REF);
+    expect(out.inRitardo).toBe(0);
+    expect(out.restanti).toBe(2);
+    expect(out.prossimoIn).toBeNull();
   });
 
   it('computes prossimoIn as minutes to the earliest pending dose >= nowMin', () => {

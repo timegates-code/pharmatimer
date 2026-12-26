@@ -36,7 +36,14 @@ import { OUTBOX_OPS } from '../domain/outboxSplitter.js';
 // SENTINEL_QTIRANTE_IMPORT_APPLYHELPER
 import { raccogliCoda } from './coda.js';
 // SENTINEL_S2A_IMPORT_APPLYHELPER
-import { ESITI, chiaveEsito, bersaglioDi } from '../domain/esitoRegistrazione.js';
+import {
+  ESITI,
+  chiaveEsito,
+  bersaglioDi,
+  valoriDellaDose,
+} from '../domain/esitoRegistrazione.js';
+// SENTINEL_S2B_IMPORT_APPLYHELPER
+import { testoAnnullamentoRifiutato } from '../utils/testi.js';
 
 /**
  * @typedef {object} CommitArgs
@@ -70,6 +77,15 @@ import { ESITI, chiaveEsito, bersaglioDi } from '../domain/esitoRegistrazione.js
  * @property {string|null} [chiaveGesto]
  *           S2a: the entry key of the dose the person tapped. Its card shows
  *           "Registrazione in corso…" while the request is on its way.
+ * @property {boolean} [rendiFallimento]
+ *           S2b: a step of a longer gesture ("Correggi a presa"). A failed
+ *           registration is returned to the caller, with the outcomes the
+ *           guardian classified, and raises no banner: the caller writes the
+ *           outcome on the card of the gesture.
+ * @property {boolean} [fuoriPiano]
+ *           S2b: the gesture is on a dose that left the plan (decision 14).
+ *           The domain call runs on a plan of its own, so nothing here writes
+ *           the plan or the stack of the prese, and nothing rolls them back.
  */
 
 /**
@@ -80,6 +96,7 @@ export async function commitApplyResult({
   dispatch, getState, repo, domainCall,
   pushPresoKey = null, popPresoKey = false, op = null,
   esiti = null, chiaveGesto = null,
+  rendiFallimento = false, fuoriPiano = false, pianoDelGesto = null,
 }) {
   // Guard: the two stack operations are mutually exclusive.
   if (pushPresoKey && popPresoKey) {
@@ -118,7 +135,9 @@ export async function commitApplyResult({
   }
 
   // --- Snapshots BEFORE any dispatch (rollback source of truth). ---
-  const snapshotPlan = getState().plan;
+  // SENTINEL_S2B_FUORI_PIANO_SNAPSHOT -- a gesture out of the plan runs on its
+  // own one-entry plan, never on the plan of Oggi.
+  const snapshotPlan = fuoriPiano ? pianoDelGesto : getState().plan;
   let poppedKey = null;
   if (popPresoKey) {
     const stack = getState().presoStack;
@@ -131,19 +150,25 @@ export async function commitApplyResult({
     result = domainCall(snapshotPlan);
   } catch (err) {
     if (err instanceof DomainError) {
+      // S2b: the refused undo carries when it will be admitted; the banner
+      // says it whole (the texts of T8, 2026-12-26).
+      const rifiuto =
+        err.code === 'ANNULLAMENTO_DOSE_SUCCESSIVA' ? testoAnnullamentoRifiutato(err.dettagli) : null;
       dispatch({
         type: 'SET_ERROR',
         payload: {
           kind: 'domain',
           severity: err?.severity ?? 'error',
           code: err.code,
-          message: err.message,
+          message: rifiuto ? `${rifiuto.titolo}. ${rifiuto.riga} ${rifiuto.dalle}` : err.message,
         },
       });
       // Surface the domain code in the thunk return value so UI consumers
       // (e.g. UndoModal) can branch on it directly, without reading back
       // from state.error. Sessione 7d-2 CP5 / §6.63.
-      return { ok: false, code: err.code };
+      return err.dettagli
+        ? { ok: false, code: err.code, dettagli: err.dettagli }
+        : { ok: false, code: err.code };
     }
     dispatch({
       type: 'SET_ERROR',
@@ -157,17 +182,20 @@ export async function commitApplyResult({
     return { ok: false };
   }
 
-  // 2. Optimistic commit.
-  dispatch({
-    type: 'COMMIT_APPLY_RESULT',
-    payload: {
-      plan: result.plan,
-      prompt: result.prompt,
-      pushPresoKey: popPresoKey ? null : pushPresoKey,
-    },
-  });
-  if (popPresoKey) {
-    dispatch({ type: 'POP_PRESO_STACK' });
+  // 2. Optimistic commit. Not for a gesture out of the plan: its plan is its
+  // own, and the plan of Oggi does not hold its dose.
+  if (!fuoriPiano) {
+    dispatch({
+      type: 'COMMIT_APPLY_RESULT',
+      payload: {
+        plan: result.plan,
+        prompt: result.prompt,
+        pushPresoKey: popPresoKey ? null : pushPresoKey,
+      },
+    });
+    if (popPresoKey) {
+      dispatch({ type: 'POP_PRESO_STACK' });
+    }
   }
 
   // SENTINEL_S2A_IN_CORSO
@@ -198,6 +226,9 @@ export async function commitApplyResult({
         stato_mini: null,
         ora_mini: null,
         quando_ms: Date.now(),
+        // S2b: the values of the dose travel with its outcome, so that a dose
+        // that leaves the plan can still be registered (decision 14).
+        ...valoriDellaDose(riga),
       }]);
     }
   }
@@ -209,23 +240,38 @@ export async function commitApplyResult({
     }
   } catch (err) {
     if (scriveEsiti) esiti.fineVolo(chiaveGesto);
-    // Rollback composed from existing actions.
-    dispatch({ type: 'SET_PLAN', payload: snapshotPlan });
+    // Rollback composed from existing actions. A gesture out of the plan
+    // wrote nothing in the plan, so it rolls nothing back.
+    if (!fuoriPiano) {
+      dispatch({ type: 'SET_PLAN', payload: snapshotPlan });
 
-    if (popPresoKey) {
-      // Re-push the popped key. COMMIT_APPLY_RESULT with prompt:null
-      // and plan:snapshot also clears any prompt raised above.
-      dispatch({
-        type: 'COMMIT_APPLY_RESULT',
-        payload: {
-          plan: snapshotPlan,
-          prompt: null,
-          pushPresoKey: poppedKey,
-        },
-      });
-    } else {
-      if (result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
-      if (pushPresoKey) dispatch({ type: 'POP_PRESO_STACK' });
+      if (popPresoKey) {
+        // Re-push the popped key. COMMIT_APPLY_RESULT with prompt:null
+        // and plan:snapshot also clears any prompt raised above.
+        dispatch({
+          type: 'COMMIT_APPLY_RESULT',
+          payload: {
+            plan: snapshotPlan,
+            prompt: null,
+            pushPresoKey: poppedKey,
+          },
+        });
+      } else {
+        if (result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
+        if (pushPresoKey) dispatch({ type: 'POP_PRESO_STACK' });
+      }
+    }
+
+    // SENTINEL_S2B_RENDI_FALLIMENTO -- a step of "Correggi a presa": the
+    // caller writes the outcome on the card of the presa, no banner.
+    if (err?.code === 'REGISTRAZIONE' && rendiFallimento) {
+      await raccogliCoda({ dispatch, repo });
+      return {
+        ok: false,
+        code: 'REGISTRAZIONE',
+        esitiFalliti: Array.isArray(err.esiti) ? err.esiti : [],
+        ricostruisci: true,
+      };
     }
 
     // SENTINEL_S2A_ESITI_SULLE_CARD

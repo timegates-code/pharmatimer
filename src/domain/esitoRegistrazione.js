@@ -52,6 +52,24 @@ export function chiaveEsito(riga) {
 }
 
 /**
+ * S2b, decision 14: the values of a dose an outcome carries from its birth,
+ * read from the row of the gesture, so that a dose that leaves the plan can
+ * still be registered: planned hour, recalculated hour, gap and recovery.
+ * They name the dose, never the gesture: the registration they serve is a NEW
+ * gesture with the person's own choice (decision 13). SENTINEL_S2B_VALORI_DOSE
+ * @param {object|null|undefined} riga
+ */
+export function valoriDellaDose(riga) {
+  const r = riga && typeof riga === 'object' ? riga : {};
+  return {
+    ora_prevista: typeof r.ora_prevista === 'string' ? r.ora_prevista : null,
+    ora_ricalcolata: typeof r.ora_ricalcolata === 'string' ? r.ora_ricalcolata : null,
+    gap_minuti: Number.isFinite(r.gap_minuti) ? r.gap_minuti : 0,
+    recupero_minuti: Number.isFinite(r.recupero_minuti) ? r.recupero_minuti : 0,
+  };
+}
+
+/**
  * What the gesture wanted the Mini to hold for the primary row of an
  * element: a closed state, an open one (an undo), or a recupero total.
  * @param {string|null} op

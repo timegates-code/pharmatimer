@@ -383,6 +383,25 @@ export const RIMASTE_NON_SI_INVIA =
   'Non si invia: un annullamento rimasto potrebbe togliere una registrazione pi\u00f9 recente. Se serve, rifallo dalla card.';
 export const RIMASTE_CAMBIATA = 'Non inviata: per il Mini questa dose \u00e8 cambiata dopo.';
 
+// S2b, rilievo 5 of S2 (T9 of 2026-12-26): the line of a left registration
+// that is not sent names its own gesture. SENTINEL_S2B_RILIEVO_5
+const NON_SI_INVIA_PER_GESTO = Object.freeze({
+  ripristina:
+    'Non si invia: un ripristino rimasto potrebbe togliere una registrazione pi\u00f9 recente. Se serve, rifallo dalla card.',
+  recupero:
+    'Non si invia: un recupero rimasto potrebbe spostare una dose cambiata dopo. Se serve, rifallo dalla card.',
+});
+
+/** Why a left registration is not sent, by its gesture: an undo otherwise. */
+export function testoNonSiInvia(op) {
+  return NON_SI_INVIA_PER_GESTO[op] ?? RIMASTE_NON_SI_INVIA;
+}
+
+export const RIMASTE_ESITO_RIMASTA =
+  "Registrata sul Mini. Resta qui perch\u00e9 l'avviso sulle due dosi vicine non si \u00e8 potuto salvare: puoi eliminarla.";
+export const RIMASTE_ESITO_ERRORE =
+  'Non \u00e8 partita: il telefono non \u00e8 riuscito a prepararla. Puoi riprovare.';
+
 const GESTI = Object.freeze({
   presa: 'presa',
   salta: 'saltata',
@@ -427,7 +446,117 @@ export function testoEsitoRimasta(r) {
   if (r.esito === 'non_risponde') return testoMiniNonRisponde(r.ultimaRispostaMs);
   if (r.esito === 'non_inviabile') return RIMASTE_NON_SI_INVIA;
   if (r.esito === 'rifiutata') return RIGA_ALTRO;
+  if (r.esito === 'rimasta') return RIMASTE_ESITO_RIMASTA;
+  if (r.esito === 'errore') return RIMASTE_ESITO_ERRORE;
   return null;
+}
+
+/* ============================================================
+ * S2b -- condition 5, the clock, the copy, the outcomes out of the plan
+ * (texts of F1 of 2026-12-26 and of the answers of the same day).
+ * SENTINEL_S2B_TESTI
+ * ------------------------------------------------------------
+ * "Nessuna registrazione" and "non registrata" speak of the REGISTRATION,
+ * never of the dose: the M3 clause at the top of this file holds here too.
+ * ============================================================ */
+
+/** The label of a dose past T + n with no registration (approved 2026-12-20). */
+export const DA_REGISTRARE_ETICHETTA = 'Nessuna registrazione';
+/** T1: the line under it. */
+export const DA_REGISTRARE_RIGA =
+  "Se l'hai presa, registra il giorno e l'ora. Se no, scegli saltata o sospesa.";
+/** T2: the door of a dose to register, that opens its three choices. */
+export const DA_REGISTRARE_AZIONE = 'Registra';
+/** T3: the section at the top of Oggi. */
+export const DA_REGISTRARE_TITOLO = 'Da registrare';
+
+/** T4: the clock. */
+export const OROLOGIO_DOMANDA = "Quando l'hai presa?";
+export const OROLOGIO_ORA = 'Ora';
+export const OROLOGIO_MINUTI = 'Minuti';
+export const OROLOGIO_NON_SCELTA = '--';
+export const OROLOGIO_INCOMPLETO = "Scegli il giorno, l'ora e i minuti.";
+export const OROLOGIO_FUTURA = "Quest'ora non \u00e8 ancora arrivata: scegline una gi\u00e0 passata.";
+export const OROLOGIO_CONFERMA = 'Registra assunzione';
+export const OROLOGIO_INDIETRO = 'Indietro';
+
+/** 'GG/MM' of a 'YYYY-MM-DD', or null. */
+function giornoMeseDi(dateStr) {
+  const m = typeof dateStr === 'string' ? /^\d{4}-(\d{2})-(\d{2})$/.exec(dateStr) : null;
+  return m ? `${m[2]}/${m[1]}` : null;
+}
+
+/**
+ * T4: the label of a day button. `tipo` is 'ieri', 'oggi' or 'altro' (the day
+ * of the tap of a presa "non registrata", before yesterday).
+ */
+export function testoGiornoOrologio(tipo, dateStr) {
+  const gm = giornoMeseDi(dateStr);
+  if (gm === null) return null;
+  if (tipo === 'ieri') return `Ieri ${gm}`;
+  if (tipo === 'oggi') return `Oggi ${gm}`;
+  return gm;
+}
+
+/** T4: the line that says the chosen moment, in place of the hint. */
+export function testoSceltaOrologio(tipo, dateStr, hhmm) {
+  const gm = giornoMeseDi(dateStr);
+  if (gm === null || typeof hhmm !== 'string' || hhmm === '') return null;
+  if (tipo === 'ieri') return `Presa ieri ${gm} alle ${hhmm}.`;
+  if (tipo === 'oggi') return `Presa oggi ${gm} alle ${hhmm}.`;
+  return `Presa il ${gm} alle ${hhmm}.`;
+}
+
+/** T5: the outcomes of the doses that left the plan. */
+export const FUORI_PIANO_TITOLO = 'Registrazioni da chiarire';
+
+/** T5: the facts line of one of them. TOTAL: null when a fact is missing. */
+export function testoFattiFuoriPiano({ farmacoNome, doseNumero, data } = {}) {
+  const gm = giornoMeseDi(data);
+  if (!testoPresente(farmacoNome) || gm === null) return null;
+  if (!Number.isInteger(doseNumero) || doseNumero < 1) return null;
+  return `${farmacoNome}, dose ${doseNumero} del ${gm}`;
+}
+
+/** The band of the copy (approved 2026-12-20; T6 without its age). */
+export const COPIA_TITOLO = 'Il Mini non risponde';
+const COPIA_PARTONO = 'Le registrazioni partono solo quando il Mini risponde.';
+
+export function testoFasciaCopia(etaMs) {
+  return Number.isFinite(etaMs) && etaMs > 0
+    ? `Vedi la copia del telefono delle ${oraDi(etaMs)} del ${giornoDi(etaMs)}. ${COPIA_PARTONO}`
+    : `Vedi la copia del telefono. ${COPIA_PARTONO}`;
+}
+
+/** The label of a dose of the copy (decision 19; T7 without its age). */
+export function testoEtichettaCopia(etaMs) {
+  return Number.isFinite(etaMs) && etaMs > 0 ? `Copia delle ${oraDi(etaMs)}` : 'Copia del telefono';
+}
+
+/** T8: the refused undo. */
+export const ANNULLAMENTO_RIFIUTATO_TITOLO = 'Impossibile annullare';
+const ANNULLAMENTO_MOTIVI = Object.freeze({
+  tornerebbe_da_prendere: 'La dose successiva tornerebbe da prendere.',
+  non_piu_da_prendere: 'La dose successiva non sarebbe pi\u00f9 da prendere.',
+});
+
+/**
+ * T8, whole: title, reason, and from when the undo is admitted -- with the
+ * date when that is another day than the refusal.
+ * @param {{motivo?: string, dalleMs?: number, adessoMs?: number}|null|undefined} d
+ * @returns {{titolo: string, riga: string, dalle: string}|null}
+ */
+export function testoAnnullamentoRifiutato(d) {
+  const riga = d ? ANNULLAMENTO_MOTIVI[d.motivo] : undefined;
+  if (!riga || !Number.isFinite(d.dalleMs)) return null;
+  const altroGiorno =
+    Number.isFinite(d.adessoMs) && giornoDi(d.dalleMs) !== giornoDi(d.adessoMs);
+  const quando = altroGiorno ? `${oraDi(d.dalleMs)} del ${giornoDi(d.dalleMs)}` : oraDi(d.dalleMs);
+  return Object.freeze({
+    titolo: ANNULLAMENTO_RIFIUTATO_TITOLO,
+    riga,
+    dalle: `Puoi annullare dalle ${quando}.`,
+  });
 }
 
 /* ============================================================

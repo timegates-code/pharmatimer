@@ -22,6 +22,19 @@ import {
   testoConfermaEliminaPresa,
   RIMASTE_NON_SI_INVIA,
   RIMASTE_CAMBIATA,
+  testoNonSiInvia,
+  DA_REGISTRARE_ETICHETTA,
+  DA_REGISTRARE_RIGA,
+  DA_REGISTRARE_AZIONE,
+  DA_REGISTRARE_TITOLO,
+  testoGiornoOrologio,
+  testoSceltaOrologio,
+  COPIA_TITOLO,
+  testoFasciaCopia,
+  testoEtichettaCopia,
+  FUORI_PIANO_TITOLO,
+  testoFattiFuoriPiano,
+  testoAnnullamentoRifiutato,
 } from './testi.js';
 import {
   testoAvvisoIntervalloMinimo,
@@ -286,6 +299,88 @@ describe('testi -- le rimaste sul telefono', () => {
       'La presa delle 08:02 del 19/12 non sar\u00e0 registrata sul Mini.',
     );
     expect(testoConfermaEliminaPresa({ oraLabel: '', dataLabel: '19/12' })).toBeNull();
+  });
+
+  it('S2b, rilievo 5: la riga di una rimasta che non si invia dice il suo gesto', () => {
+    // SENTINEL_S2B_PIN_RILIEVO_5
+    expect(testoNonSiInvia('annullaUltima')).toBe(RIMASTE_NON_SI_INVIA);
+    expect(testoNonSiInvia('annullaAssunzione')).toBe(RIMASTE_NON_SI_INVIA);
+    expect(testoNonSiInvia('ripristina')).toBe(
+      'Non si invia: un ripristino rimasto potrebbe togliere una registrazione pi\u00f9 recente. Se serve, rifallo dalla card.',
+    );
+    expect(testoNonSiInvia('recupero')).toBe(
+      'Non si invia: un recupero rimasto potrebbe spostare una dose cambiata dopo. Se serve, rifallo dalla card.',
+    );
+  });
+
+  it('S2b, rilievo 5: gli esiti rimasta ed errore di Invia adesso hanno il loro testo', () => {
+    expect(testoEsitoRimasta({ esito: 'rimasta' })).toBe(
+      "Registrata sul Mini. Resta qui perch\u00e9 l'avviso sulle due dosi vicine non si \u00e8 potuto salvare: puoi eliminarla.",
+    );
+    expect(testoEsitoRimasta({ esito: 'errore' })).toBe(
+      'Non \u00e8 partita: il telefono non \u00e8 riuscito a prepararla. Puoi riprovare.',
+    );
+  });
+});
+
+// ============================================================
+// S2b -- i testi della condizione 5, dell'orologio, della copia, degli esiti
+// fuori dal piano e dell'annullamento rifiutato (F1 e risposte del 26/12).
+// SENTINEL_S2B_TESTI_SUITE
+// ============================================================
+describe('S2b -- testi', () => {
+  it('la dose da registrare: etichetta, riga, tasto e sezione', () => {
+    expect(DA_REGISTRARE_ETICHETTA).toBe('Nessuna registrazione');
+    expect(DA_REGISTRARE_RIGA).toBe("Se l'hai presa, registra il giorno e l'ora. Se no, scegli saltata o sospesa.");
+    expect(DA_REGISTRARE_AZIONE).toBe('Registra');
+    expect(DA_REGISTRARE_TITOLO).toBe('Da registrare');
+  });
+
+  it("l'orologio: i giorni e la riga della scelta", () => {
+    expect(testoGiornoOrologio('ieri', '2026-12-25')).toBe('Ieri 25/12');
+    expect(testoGiornoOrologio('oggi', '2026-12-26')).toBe('Oggi 26/12');
+    expect(testoGiornoOrologio('altro', '2026-12-23')).toBe('23/12');
+    expect(testoSceltaOrologio('ieri', '2026-12-25', '23:45')).toBe('Presa ieri 25/12 alle 23:45.');
+    expect(testoSceltaOrologio('oggi', '2026-12-26', '08:10')).toBe('Presa oggi 26/12 alle 08:10.');
+    expect(testoSceltaOrologio('altro', '2026-12-23', '08:10')).toBe('Presa il 23/12 alle 08:10.');
+  });
+
+  it('la copia: la fascia e l etichetta, con e senza eta', () => {
+    const eta = new Date('2026-12-26T07:15:00').getTime();
+    expect(COPIA_TITOLO).toBe('Il Mini non risponde');
+    expect(testoFasciaCopia(eta)).toBe(
+      'Vedi la copia del telefono delle 07:15 del 26/12. Le registrazioni partono solo quando il Mini risponde.',
+    );
+    expect(testoFasciaCopia(null)).toBe('Vedi la copia del telefono. Le registrazioni partono solo quando il Mini risponde.');
+    expect(testoEtichettaCopia(eta)).toBe('Copia delle 07:15');
+    expect(testoEtichettaCopia(null)).toBe('Copia del telefono');
+  });
+
+  it('gli esiti fuori dal piano: titolo e fatti, null su un fatto mancante', () => {
+    expect(FUORI_PIANO_TITOLO).toBe('Registrazioni da chiarire');
+    expect(testoFattiFuoriPiano({ farmacoNome: 'Cardioaspirina', doseNumero: 1, data: '2026-12-23' })).toBe(
+      'Cardioaspirina, dose 1 del 23/12',
+    );
+    expect(testoFattiFuoriPiano({ farmacoNome: '', doseNumero: 1, data: '2026-12-23' })).toBeNull();
+  });
+
+  it("l'annullamento rifiutato: perche e da quando, con la data se e un altro giorno", () => {
+    const adessoMs = new Date('2026-12-26T15:30:00').getTime();
+    expect(testoAnnullamentoRifiutato({
+      motivo: 'tornerebbe_da_prendere', dalleMs: new Date('2026-12-26T17:00:00').getTime(), adessoMs,
+    })).toEqual({
+      titolo: 'Impossibile annullare',
+      riga: 'La dose successiva tornerebbe da prendere.',
+      dalle: 'Puoi annullare dalle 17:00.',
+    });
+    expect(testoAnnullamentoRifiutato({
+      motivo: 'non_piu_da_prendere', dalleMs: new Date('2026-12-27T00:30:00').getTime(), adessoMs,
+    })).toEqual({
+      titolo: 'Impossibile annullare',
+      riga: 'La dose successiva non sarebbe pi\u00f9 da prendere.',
+      dalle: 'Puoi annullare dalle 00:30 del 27/12.',
+    });
+    expect(testoAnnullamentoRifiutato({ motivo: 'boh', dalleMs: 1, adessoMs })).toBeNull();
   });
 });
 

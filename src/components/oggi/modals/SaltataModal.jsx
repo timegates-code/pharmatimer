@@ -5,12 +5,15 @@
 // Offers three actions:
 //   1. Confermo saltata   → pure onClose (no-op dispatch)
 //   2. Cambia in sospesa  → thunk `ripristina(entryKey, 'sospesa')`
-//   3. L'ho presa alle... → time picker submode → thunk
-//        `presa(entryKey, { dataEffettiva: entry.dateStr, oraEffettiva: customTime })`
+//   3. L'ho presa alle... → the one clock (OrologioPresa) → the caller's
+//        `correggiAPresa(entryKey, { dataEffettiva, oraEffettiva })`
 //
-// Note on "Correggi a presa" semantics (CP0 / AMB-7c-1.M): `applyAssunzione`
-// has NO guard on `target.stato`, so calling presa() on a 'saltata' entry
-// works out of the box. §6.36 was not consumed.
+// Note on "Correggi a presa" semantics. CP0 / AMB-7c-1.M called presa() on
+// the 'saltata' entry, since `applyAssunzione` has no guard on the state:
+// the phone accepted it, but the Mini answers 409 to /presa on a saltata row
+// (log_assunzioni.py post_presa). Since S2b (decision 22, choice 2 A of
+// 2026-12-26) the caller takes the road the Mini accepts: reread, /undo of the
+// saltata, then /presa (state/actions.js correggiAPresa).
 //
 // Note on "Cambia in sospesa": uses `ripristina(entryKey, 'sospesa')`, not
 // `sospendi(entryKey)`. applyRipristino is the domain primitive for
@@ -33,7 +36,8 @@ import { useState } from 'react';
 import { useTheme } from '../../../hooks/useTheme.js';
 import { useModalA11y } from '../../../hooks/useModalA11y.js';
 import { IconX, IconClock, IconPause } from '../../shared/Icons.jsx';
-import { crossDayHint } from './_crossDayHint.js';
+import { effHHMM } from '../../../utils/uiState.js';
+import { OrologioPresa } from './OrologioPresa.jsx';
 
 const LABEL_ID = 'saltata-modal-title';
 
@@ -42,10 +46,17 @@ const LABEL_ID = 'saltata-modal-title';
  *   entry: import('../../../domain/types.js').PlanEntry | null,
  *   todayStr: string,
  *   onCambiaInSospesa: (entry: import('../../../domain/types.js').PlanEntry) => void,
- *   onSetTime: (entry: import('../../../domain/types.js').PlanEntry, hhmm: string) => void,
+ *   onSetTime: (entry: import('../../../domain/types.js').PlanEntry,
+ *     scelta: {dataEffettiva: string, oraEffettiva: string}) => void,
  *   onClose: () => void,
  *   triggerRef?: { current: HTMLElement | null } | null,
+ *   adesso?: () => Date,
  * }} props
+ *
+ * S2b, decision 22: "L'ho presa alle..." -- the path the decision calls
+ * "Correggi a presa", label kept (T10 A) -- opens the one clock, with nothing
+ * chosen and no future hour; the caller takes the road of "Correggi a presa"
+ * (actions.correggiAPresa).
  */
 export function SaltataModal({
   entry,
@@ -54,11 +65,10 @@ export function SaltataModal({
   onSetTime,
   onClose,
   triggerRef = null,
+  adesso = undefined,
 }) {
   const { tokens: t } = useTheme();
-  const initialTime = entry?.ora_ricalcolata || entry?.ora_prevista || '08:00';
   const [mode, setMode] = useState('choose');
-  const [customTime, setCustomTime] = useState(initialTime);
 
   const { containerRef, modalProps } = useModalA11y({
     isOpen: !!entry,
@@ -69,7 +79,6 @@ export function SaltataModal({
 
   if (!entry) return null;
   const f = entry.farmaco;
-  const hint = crossDayHint(entry.dateStr, todayStr);
 
   return (
     <div
@@ -100,7 +109,7 @@ export function SaltataModal({
         </div>
 
         <p className="text-xs mb-4" style={{ color: t.textSecondary }}>
-          Dose prevista alle {entry.ora_ricalcolata || entry.ora_prevista}, marcata come saltata.
+          Dose prevista alle {effHHMM(entry)}, marcata come saltata.
         </p>
 
         {mode === 'choose' ? (
@@ -136,48 +145,15 @@ export function SaltataModal({
             </button>
           </div>
         ) : (
-          <div>
-            {hint && (
-              <p
-                className="text-xs mb-2 text-center"
-                style={{ color: t.warnTx }}
-                data-testid="cross-day-hint"
-              >
-                {hint}
-              </p>
-            )}
-            <div
-              className="flex items-center justify-center gap-4 mb-5 py-4 rounded-xl"
-              style={{ background: t.grayBg }}
-            >
-              <input
-                type="time"
-                value={customTime}
-                onChange={(e) => setCustomTime(e.target.value)}
-                aria-label="Orario di assunzione"
-                className="text-3xl font-bold text-center bg-transparent border-none outline-none"
-                style={{ color: t.textPrimary, fontVariantNumeric: 'tabular-nums' }}
-              />
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setMode('choose')}
-                className="flex-1 py-3 rounded-xl text-sm font-medium transition-all active:scale-95"
-                style={{ background: t.grayBg, color: t.textSecondary }}
-              >
-                Indietro
-              </button>
-              <button
-                type="button"
-                onClick={() => { onSetTime(entry, customTime); onClose(); }}
-                className="flex-1 py-3 rounded-xl text-sm font-semibold transition-all active:scale-95"
-                style={{ background: t.blue, color: '#FFF' }}
-              >
-                Registra assunzione
-              </button>
-            </div>
-          </div>
+          <OrologioPresa
+            oggiStr={todayStr}
+            adesso={adesso}
+            onIndietro={() => setMode('choose')}
+            onConferma={(dataEffettiva, oraEffettiva) => {
+              onSetTime(entry, { dataEffettiva, oraEffettiva });
+              onClose();
+            }}
+          />
         )}
       </div>
     </div>

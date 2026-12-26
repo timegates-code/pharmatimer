@@ -49,7 +49,7 @@ describe('notifications service', () => {
   it('schedule fires Notification constructor with title/body/tag after delay', () => {
     const svc = createNotificationsService();
     const fireAt = Date.now() + 5 * 60 * 1000;
-    svc.scheduleNotification({ entryKey: 'k1', fireAt, title: 'Test', body: 'Body' });
+    svc.scheduleNotification({ tag: 'k1', fireAt, title: 'Test', body: 'Body' });
     expect(svc.getPendingCount()).toBe(1);
     expect(MockNotification).not.toHaveBeenCalled();
     vi.advanceTimersByTime(5 * 60 * 1000);
@@ -63,7 +63,7 @@ describe('notifications service', () => {
 
   it('cancelNotification clears timer and removes from pending Map', () => {
     const svc = createNotificationsService();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
     expect(svc.getPendingCount()).toBe(1);
     svc.cancelNotification('k1');
     expect(svc.getPendingCount()).toBe(0);
@@ -73,9 +73,9 @@ describe('notifications service', () => {
 
   it('cancelAll clears all pending timers, no leak', () => {
     const svc = createNotificationsService();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
-    svc.scheduleNotification({ entryKey: 'k2', fireAt: Date.now() + 120_000, title: 't', body: 'b' });
-    svc.scheduleNotification({ entryKey: 'k3', fireAt: Date.now() + 180_000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k2', fireAt: Date.now() + 120_000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k3', fireAt: Date.now() + 180_000, title: 't', body: 'b' });
     expect(svc.getPendingCount()).toBe(3);
     svc.cancelAll();
     expect(svc.getPendingCount()).toBe(0);
@@ -109,17 +109,17 @@ describe('notifications service', () => {
 
   it('scheduleNotification with fireAt in the past is silent no-op (Q-CP2.3=A)', () => {
     const svc = createNotificationsService();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() - 1000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() - 1000, title: 't', body: 'b' });
     expect(svc.getPendingCount()).toBe(0);
     vi.advanceTimersByTime(60_000);
     expect(MockNotification).not.toHaveBeenCalled();
   });
 
-  it('tag-based replacement: rescheduling same entryKey cancels previous timer', () => {
+  it('tag-based replacement: rescheduling same tag cancels previous timer', () => {
     const svc = createNotificationsService();
     const t0 = Date.now();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: t0 + 5 * 60_000, title: 'first', body: 'b1' });
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: t0 + 10 * 60_000, title: 'second', body: 'b2' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: t0 + 5 * 60_000, title: 'first', body: 'b1' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: t0 + 10 * 60_000, title: 'second', body: 'b2' });
     expect(svc.getPendingCount()).toBe(1);
     vi.advanceTimersByTime(11 * 60_000);
     // Solo la 2° schedule deve aver fired (la 1° è stata cancellata).
@@ -381,7 +381,7 @@ describe('scheduleNotification -- costruttore che lancia (Chrome Android)', () =
 
   it('lo scatto del timer non propaga il TypeError', () => {
     const svc = createNotificationsService();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
     expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
     expect(ThrowingNotification).toHaveBeenCalledTimes(1);
     expect(svc.getPendingCount()).toBe(0);
@@ -390,7 +390,7 @@ describe('scheduleNotification -- costruttore che lancia (Chrome Android)', () =
   it('onFire viene chiamato lo stesso: la catena non cade sul costruttore', () => {
     const svc = createNotificationsService();
     const onFire = vi.fn();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b', onFire });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b', onFire });
     vi.advanceTimersByTime(60_000);
     expect(onFire).toHaveBeenCalledTimes(1);
   });
@@ -399,8 +399,8 @@ describe('scheduleNotification -- costruttore che lancia (Chrome Android)', () =
     const svc = createNotificationsService();
     const primo = vi.fn();
     const secondo = vi.fn();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't1', body: 'b', onFire: primo });
-    svc.scheduleNotification({ entryKey: 'k2', fireAt: Date.now() + 120_000, title: 't2', body: 'b', onFire: secondo });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't1', body: 'b', onFire: primo });
+    svc.scheduleNotification({ tag: 'k2', fireAt: Date.now() + 120_000, title: 't2', body: 'b', onFire: secondo });
     expect(() => vi.advanceTimersByTime(200_000)).not.toThrow();
     expect(primo).toHaveBeenCalledTimes(1);
     expect(secondo).toHaveBeenCalledTimes(1);
@@ -411,7 +411,7 @@ describe('scheduleNotification -- costruttore che lancia (Chrome Android)', () =
     const svc = createNotificationsService();
     const onFire = vi.fn();
     globalThis.Notification = MockNotification;
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b', onFire });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b', onFire });
     vi.advanceTimersByTime(60_000);
     expect(MockNotification).toHaveBeenCalledTimes(1);
     expect(MockNotification).toHaveBeenCalledWith('t', {
@@ -442,7 +442,7 @@ describe('l ultima riga dei timer di pagina (decisione 8, D3)', () => {
 
   it('un timer di pagina chiude con l ultima riga, con l ora in cui scatta e non quella per cui era armato', () => {
     const svc = createNotificationsService();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 5 * 60_000, title: 't', body: 'b' });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 5 * 60_000, title: 't', body: 'b' });
     // The page was suspended: the wall clock went on, the timer did not fire.
     vi.setSystemTime(new Date('2026-04-27T12:20:00'));
     vi.advanceTimersByTime(5 * 60_000);
@@ -456,7 +456,7 @@ describe('l ultima riga dei timer di pagina (decisione 8, D3)', () => {
   it('regola 1: un ultima riga che non si compone non costa la notifica, che parte senza', () => {
     const svc = createNotificationsService();
     const onFire = vi.fn();
-    svc.scheduleNotification({ entryKey: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b', onFire });
+    svc.scheduleNotification({ tag: 'k1', fireAt: Date.now() + 60_000, title: 't', body: 'b', onFire });
     const orologio = vi.spyOn(Date, 'now').mockImplementation(() => {
       throw new Error('orologio guasto allo scatto');
     });

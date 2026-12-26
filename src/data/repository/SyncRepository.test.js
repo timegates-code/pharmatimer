@@ -598,7 +598,8 @@ describe("SyncRepository", () => {
       await vi.advanceTimersByTimeAsync(1);
       await vi.advanceTimersByTimeAsync(1);
 
-      expect(eventi).toEqual([{ chiave: "2026-07-24-1-2", tipo: "registrata" }]);
+      // S2b: the end carries the targa of its request (SENTINEL_S2B_PIN_TARGA_DELLA_FINE).
+      expect(eventi).toEqual([{ chiave: "2026-07-24-1-2", tipo: "registrata", client_op_id: expect.any(String) }]);
       expect(sync.richiestaAperta("2026-07-24-1-2")).toBe(false);
     });
 
@@ -978,6 +979,93 @@ describe("SyncRepository", () => {
       // La prova e la risposta del Mini, non lo indizio del browser.
       await sync.upsertLogsBatch([PRESA], "presa").catch(() => {});
       expect(sync.isUnreachable()).toBe(true);
+    });
+  });
+
+  describe("la rilettura di Correggi a presa (S2b)", () => {
+    // SENTINEL_S2B_PIN_LEGGI_DOSE -- three outcomes, kept apart: the Mini
+    // holds a row, the Mini holds nothing (the dose is open), no answer.
+    it("L1 il Mini risponde con la riga della dose: la da, e nient altro", async () => {
+      const api = makeApi({
+        getLogByFarmacoData: vi.fn().mockResolvedValue([{ ...SALTATA_1 }, { ...PRESA }]),
+      });
+      const sync = new SyncRepository(api, makeLocal());
+      const lettura = await sync.leggiDoseDalMini({ farmaco_id: 1, data: "2026-07-24", dose_numero: 1 });
+      expect(lettura).toEqual({ risposto: true, riga: SALTATA_1 });
+      expect(api.getLogByFarmacoData).toHaveBeenCalledWith(1, "2026-07-24");
+      expect(api.upsertLog).not.toHaveBeenCalled();
+    });
+
+    it("L2 il Mini risponde senza la riga: la dose e aperta", async () => {
+      const sync = new SyncRepository(makeApi(), makeLocal());
+      const lettura = await sync.leggiDoseDalMini({ farmaco_id: 1, data: "2026-07-24", dose_numero: 2 });
+      expect(lettura).toEqual({ risposto: true, riga: null });
+      expect(sync.isUnreachable()).toBe(false);
+    });
+
+    it("L3 il Mini non risponde: nessuna riga, e il latch si accende", async () => {
+      const api = makeApi({
+        getLogByFarmacoData: vi.fn().mockRejectedValue({ code: "DB_UNAVAILABLE" }),
+      });
+      const sync = new SyncRepository(api, makeLocal());
+      const lettura = await sync.leggiDoseDalMini({ farmaco_id: 1, data: "2026-07-24", dose_numero: 1 });
+      expect(lettura).toEqual({ risposto: false, riga: null });
+      expect(sync.isUnreachable()).toBe(true);
+    });
+  });
+
+  describe("la targa della fine tardiva (S2b, risposta alla prima chiusura)", () => {
+    // SENTINEL_S2B_PIN_TARGA_DELLA_FINE -- the late end of a request names its
+    // gesture, so that it touches only the outcome of that same gesture.
+    async function richiestaAperta(fine) {
+      vi.useFakeTimers();
+      let risolvi;
+      let rifiuta;
+      const api = makeApi({
+        upsertLog: vi.fn(() => new Promise((ok, ko) => { risolvi = ok; rifiuta = ko; })),
+        getLogByFarmacoData: vi.fn().mockResolvedValue([]),
+      });
+      const sync = new SyncRepository(api, makeLocal(), { sonda: SONDA_OK() });
+      const eventi = [];
+      sync.ascoltaEsiti((e) => eventi.push(e));
+      const p = sync.upsertLogsBatch([PRESA], "presa").catch((e) => e);
+      await vi.advanceTimersByTimeAsync(ATTESA_REGISTRAZIONE_MS);
+      const err = await p;
+      const targa = api.upsertLog.mock.calls[0][3].client_op_id;
+      if (fine === "ok") risolvi({ id: 5, stato: "presa" });
+      else rifiuta({ code: "CONFLICT" });
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      return { err, targa, eventi };
+    }
+
+    it("T1 l esito della richiesta aperta e la sua fine registrata portano la sua targa", async () => {
+      const { err, targa, eventi } = await richiestaAperta("ok");
+      expect(targa).toEqual(expect.any(String));
+      expect(err.esiti[0]).toMatchObject({ esito: "da_verificare", client_op_id: targa });
+      expect(eventi).toEqual([{ chiave: "2026-07-24-1-2", tipo: "registrata", client_op_id: targa }]);
+    });
+
+    it("T2 il rifiuto tardivo porta la targa della sua richiesta", async () => {
+      const { targa, eventi } = await richiestaAperta("ko");
+      expect(eventi).toEqual([
+        { chiave: "2026-07-24-1-2", tipo: "rifiutata", causa: "chiusa", client_op_id: targa },
+      ]);
+    });
+  });
+
+  describe("i valori della dose negli esiti (S2b, decisione 14)", () => {
+    it("V1 l esito di una presa che non parte porta le ore e il gap della dose", async () => {
+      const sync = new SyncRepository(makeApi(), makeLocal(), { sonda: SONDA_OK() });
+      const riga = { ...PRESA, ora_prevista: "08:00", ora_ricalcolata: null, gap_minuti: 2, recupero_minuti: null };
+      const el = { op: "presa", logs: [riga], created_at: "2026-07-24T06:02:00.000Z" };
+      const record = sync._esitoDi(el, "presa", "non_registrata", "non_partita", null);
+      expect(record.chiave).toBe("2026-07-24-1-2");
+      expect(record.ora_prevista).toBe("08:00");
+      expect(record.ora_ricalcolata).toBeNull();
+      expect(record.gap_minuti).toBe(2);
+      expect(record.recupero_minuti).toBe(0);
     });
   });
 });

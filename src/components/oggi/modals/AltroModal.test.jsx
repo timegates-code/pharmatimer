@@ -2,7 +2,7 @@
 // Covers: mount-gate, 3 action dispatches, overlay+header close, cross-day hint,
 // a11y focus trap mount activation, a11y Escape-to-close.
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { renderWithProvider, buildTestPlan } from '../../../test/renderHelpers.jsx';
 import { AltroModal } from './AltroModal.jsx';
 
@@ -55,15 +55,28 @@ describe('AltroModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('switches to timepick submode and dispatches onSetTime(entry, hhmm) + onClose', () => {
-    const { props } = renderModal();
+  it('switches to the clock and dispatches onSetTime(entry, {day, hour}) + onClose', () => {
+    // S2b: the one clock (OrologioPresa) hands the chosen day and hour.
+    const { props } = renderModal({ adesso: () => new Date('2026-04-19T12:00:00') });
     fireEvent.click(screen.getByRole('button', { name: /L.ho presa alle/i }));
-    const timeInput = screen.getByLabelText('Orario di assunzione');
-    fireEvent.change(timeInput, { target: { value: '09:15' } });
+    fireEvent.click(within(screen.getByRole('group', { name: 'Giorno' })).getByRole('button', { name: 'Oggi 19/04' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Ora' })).getByRole('button', { name: '09' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Minuti' })).getByRole('button', { name: '15' }));
     fireEvent.click(screen.getByRole('button', { name: /Registra assunzione/i }));
     expect(props.onSetTime).toHaveBeenCalledTimes(1);
-    expect(props.onSetTime).toHaveBeenCalledWith(PENDING_ENTRY, '09:15');
+    expect(props.onSetTime).toHaveBeenCalledWith(PENDING_ENTRY, { dataEffettiva: '2026-04-19', oraEffettiva: '09:15' });
     expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('decisione 21: L ho presa alle si apre senza giorno e senza ora anche su una dose da prendere', () => {
+    // SENTINEL_S2B_PIN_ALTRO_OROLOGIO_VUOTO
+    renderModal({ adesso: () => new Date('2026-04-19T12:00:00') });
+    fireEvent.click(screen.getByRole('button', { name: /L.ho presa alle/i }));
+    const orologio = screen.getByTestId('orologio-presa');
+    expect(within(orologio).queryAllByRole('button', { pressed: true })).toHaveLength(0);
+    expect(screen.getByTestId('orologio-valore-Ora')).toHaveTextContent('--');
+    expect(screen.getByTestId('orologio-valore-Minuti')).toHaveTextContent('--');
+    expect(screen.getByRole('button', { name: /Registra assunzione/i })).toBeDisabled();
   });
 
   it('closes on overlay click and on close-button click', () => {
@@ -79,19 +92,20 @@ describe('AltroModal', () => {
     expect(second.props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('renders the cross-day hint only when entry.dateStr != todayStr, in timepick submode', () => {
-    // Scenario 1: same-day → no hint in timepick submode.
-    const sameDay = renderModal();
-    fireEvent.click(screen.getByRole('button', { name: /L.ho presa alle/i }));
-    expect(screen.queryByTestId('cross-day-hint')).toBeNull();
-    sameDay.unmount();
-
-    // Scenario 2: yesterday → "Ieri — DD/MM" visible in timepick submode only.
+  it('decisione 18: il giorno lo sceglie la persona, Ieri e Oggi con la data, anche per una dose di ieri', () => {
+    // The clock names the day on its own buttons; nothing is chosen for her.
     const yesterdayEntry = { ...PENDING_ENTRY, dateStr: '2026-04-18' };
     renderModal({ entry: yesterdayEntry });
-    expect(screen.queryByTestId('cross-day-hint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /L.ho presa alle/i }));
-    expect(screen.getByTestId('cross-day-hint')).toHaveTextContent('Ieri — 18/04');
+    const giorni = within(screen.getByRole('group', { name: 'Giorno' })).getAllByRole('button');
+    expect(giorni.map((b) => b.textContent)).toEqual(['Ieri 18/04', 'Oggi 19/04']);
+    expect(giorni.every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true);
+  });
+
+  it('la riga sotto la dose dice l ora ricalcolata in HH:MM, mai l ISO', () => {
+    const ricalcolata = { ...PENDING_ENTRY, ora_ricalcolata: '2026-04-19T16:30', stato: 'ricalcolata' };
+    renderModal({ entry: ricalcolata });
+    expect(screen.getByText('Dose prevista alle 16:30')).toBeInTheDocument();
   });
 
   // --- 7d-1 a11y smoke tests (AMB-7d-1.K) ---

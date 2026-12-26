@@ -39,3 +39,12 @@ export const ATTESA_REGISTRAZIONE_MS = 10_000;
 export const ATTESA_RILETTURA_MS = 5_000;
 export const MARGINE_NON_REGISTRATA_MS = 60_000;
 export const RILETTURA_THROTTLE_MS = 60_000;
+
+// SENTINEL_S2B_N_PROVVISORIO
+// S2b, condition 5 (decision 2 of S2; decision 15 of 2026-12-23): past T + n a
+// dose that is not registered is no longer proposed "da prendere" nor "da
+// recuperare", it can only be registered. n is PROVISIONAL: one value for every
+// farmaco while the therapies are test data. Before the real intakes the
+// doctor's or the pharmacist's n replaces it, farmaco by farmaco (STATO, Coda
+// di rimedio). T is the instant of the reminders (domain/daRegistrare.js).
+export const N_DA_REGISTRARE_MIN = 60;

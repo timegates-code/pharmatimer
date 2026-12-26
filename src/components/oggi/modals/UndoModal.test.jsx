@@ -62,4 +62,24 @@ describe('UndoModal', () => {
     });
     expect(props.onClose).not.toHaveBeenCalled();
   });
+
+  it('S2b, T8: l annullamento rifiutato dice perche e da quando si puo, con la data se e un altro giorno', async () => {
+    // SENTINEL_S2B_PIN_UNDO_BANNER
+    const adessoMs = new Date('2026-04-19T23:30:00').getTime();
+    const dalleMs = new Date('2026-04-20T00:30:00').getTime();
+    const onConfirm = vi.fn().mockResolvedValue({
+      ok: false,
+      code: 'ANNULLAMENTO_DOSE_SUCCESSIVA',
+      dettagli: { motivo: 'tornerebbe_da_prendere', dalleMs, adessoMs },
+    });
+    const { props } = renderModal({ onConfirm });
+    fireEvent.click(screen.getByRole('button', { name: /Annulla assunzione/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('undo-banner-dose-successiva')).toBeInTheDocument();
+    });
+    const banner = screen.getByTestId('undo-banner-dose-successiva');
+    expect(banner).toHaveTextContent('Impossibile annullare');
+    expect(banner).toHaveTextContent('La dose successiva tornerebbe da prendere. Puoi annullare dalle 00:30 del 20/04.');
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
 });

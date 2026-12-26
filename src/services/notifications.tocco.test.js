@@ -38,7 +38,7 @@ afterEach(() => {
 
 function toccaLaNotifica() {
   const svc = createNotificationsService();
-  svc.scheduleNotification({ entryKey: 'dose-7-1-2026-04-27', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
+  svc.scheduleNotification({ tag: 'dose-7-1-2026-04-27', fireAt: Date.now() + 60_000, title: 't', body: 'b' });
   vi.advanceTimersByTime(60_000);
   const istanza = globalThis.Notification.mock.instances[0];
   istanza.onclick();

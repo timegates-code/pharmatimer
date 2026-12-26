@@ -18,7 +18,7 @@
 // tace non distingue un collettore prudente da un collettore morto.
 
 import { describe, it, expect, vi } from 'vitest';
-import { raccogliCoda, raccogliSenzaCollegamento } from './coda.js';
+import { raccogliCoda, raccogliSenzaCollegamento, raccogliEtaCopia, raccogliStatoCopia } from './coda.js';
 
 function banco(outboxCounts) {
   const visti = [];
@@ -232,6 +232,50 @@ describe('raccogliSenzaCollegamento -- IN TESTA dentro raccogliCoda', () => {
       'SET_SENZA_COLLEGAMENTO',
       'SET_CODA',
     ]);
+  });
+});
+
+// ============================================================
+// S2b, decisione 19 -- l'eta della copia, per la fascia e l'etichetta.
+// SENTINEL_S2B_PIN_ETA_COPIA
+// ============================================================
+describe('raccogliEtaCopia e raccogliStatoCopia (S2b)', () => {
+  function bancoEta(getMirrorFreshness, extra = {}) {
+    const visti = [];
+    const repo = getMirrorFreshness === undefined ? { ...extra } : { getMirrorFreshness, ...extra };
+    return { visti, dispatch: (a) => visti.push(a), repo };
+  }
+
+  it('E1 la freschezza dello specchio arriva come istante in ms', () => {
+    const b = bancoEta(() => '2026-12-26T06:15:00.000Z');
+    raccogliEtaCopia(b);
+    expect(b.visti).toEqual([{ type: 'SET_ETA_COPIA', payload: Date.parse('2026-12-26T06:15:00.000Z') }]);
+  });
+
+  it('E2 uno specchio mai rinfrescato da null, non un eta inventata', () => {
+    for (const v of [null, '', 'boh', 0]) {
+      const b = bancoEta(() => v);
+      raccogliEtaCopia(b);
+      expect(b.visti).toEqual([{ type: 'SET_ETA_COPIA', payload: null }]);
+    }
+  });
+
+  it('E3 metodo assente o che solleva: non dispaccia e non propaga', () => {
+    const assente = bancoEta(undefined);
+    expect(() => raccogliEtaCopia(assente)).not.toThrow();
+    expect(assente.visti).toEqual([]);
+    const rotto = bancoEta(() => {
+      throw new Error('boom');
+    });
+    expect(() => raccogliEtaCopia(rotto)).not.toThrow();
+    expect(rotto.visti).toEqual([]);
+  });
+
+  it('E4 raccogliStatoCopia porta il latch e l eta insieme, il latch per primo', () => {
+    const b = bancoEta(() => '2026-12-26T06:15:00.000Z', { isUnreachable: () => true });
+    raccogliStatoCopia(b);
+    expect(b.visti.map((a) => a.type)).toEqual(['SET_SENZA_COLLEGAMENTO', 'SET_ETA_COPIA']);
+    expect(b.visti[0].payload).toBe(true);
   });
 });
 

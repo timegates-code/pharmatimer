@@ -42,3 +42,13 @@ afterEach(cleanup);
 if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = function () {};
 }
+
+// S2b -- the same platform polyfill for window.scrollTo and window.scrollBy.
+// jsdom DEFINES them, as functions that print "Not implemented" with a stack
+// trace on every call: one per OggiView test, which buried the summary of
+// the suite. Replaced unconditionally, in jsdom only; OggiView.scroll.test.jsx
+// still installs its own vi.fn() and restores what it found.
+if (typeof window !== 'undefined') {
+  window.scrollTo = function () {};
+  window.scrollBy = function () {};
+}

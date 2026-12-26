@@ -36,6 +36,7 @@ import { useState } from 'react';
 import { useTheme } from '../../../hooks/useTheme.js';
 import { useModalA11y } from '../../../hooks/useModalA11y.js';
 import { IconX, IconUndo } from '../../shared/Icons.jsx';
+import { testoAnnullamentoRifiutato } from '../../../utils/testi.js';
 
 const LABEL_ID = 'undo-modal-title';
 
@@ -72,6 +73,7 @@ export function UndoModal({
 }) {
   const { tokens: t } = useTheme();
   const [errorCode, setErrorCode] = useState(null);
+  const [rifiuto, setRifiuto] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const { containerRef, modalProps } = useModalA11y({
@@ -96,6 +98,14 @@ export function UndoModal({
       return;
     }
     const code = result?.code;
+    // S2b, point 2 of 2026-12-26: the undo that would move the next dose
+    // across T + n is refused, and the banner says from when it is admitted.
+    const testo = code === 'ANNULLAMENTO_DOSE_SUCCESSIVA' ? testoAnnullamentoRifiutato(result?.dettagli) : null;
+    if (testo) {
+      setRifiuto(testo);
+      setErrorCode('ANNULLAMENTO_DOSE_SUCCESSIVA');
+      return;
+    }
     setErrorCode(code === 'DOWNSTREAM_USER_EDITS' ? 'DOWNSTREAM_USER_EDITS' : 'GENERIC');
   }
 
@@ -148,6 +158,25 @@ export function UndoModal({
               <div className="text-xs mt-0.5" style={{ color: t.modalAlertSub }}>
                 Una dose successiva è già stata registrata o sospesa.
                 Correggi prima quella.
+              </div>
+            </div>
+          </div>
+        ) : errorCode === 'ANNULLAMENTO_DOSE_SUCCESSIVA' && rifiuto ? (
+          <div
+            role="alert"
+            data-testid="undo-banner-dose-successiva"
+            className="w-full py-3 rounded-xl text-sm flex items-start gap-2 px-4"
+            style={{
+              background: t.modalAlertBg,
+              color: t.modalAlertTx,
+              border: `1px solid ${t.modalAlertBd}`,
+            }}
+          >
+            <span aria-hidden="true">⚠</span>
+            <div>
+              <div className="font-semibold">{rifiuto.titolo}</div>
+              <div className="text-xs mt-0.5" style={{ color: t.modalAlertSub }}>
+                {rifiuto.riga} {rifiuto.dalle}
               </div>
             </div>
           </div>

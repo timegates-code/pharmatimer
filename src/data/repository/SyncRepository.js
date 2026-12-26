@@ -52,7 +52,7 @@ import {
 // Q-TARGA-2=B. `elencaAvvisi` joins the SAME sibling import that
 // Q-LETTO-6=A already opened: zero new edges in the import graph. The
 // guardian gains a read exactly where it already writes.
-import { salvaAvviso, MOTIVI_AVVISO, elencaAvvisi } from "./avvisiStore.js";
+import { salvaAvviso, MOTIVI_AVVISO, elencaAvvisi, tieniAvvisoInMemoria } from "./avvisiStore.js";
 // SENTINEL_S2A_IMPORT
 import {
   ATTESA_REGISTRAZIONE_MS,
@@ -66,6 +66,7 @@ import {
   bersaglioDi,
   causaDelRifiuto,
   classificaEsito,
+  valoriDellaDose,
 } from "../../domain/esitoRegistrazione.js";
 import { RepositoryError } from "./RepositoryError.js";
 import { sondaRete } from "./sondaRete.js";
@@ -123,6 +124,11 @@ function erroreRegistrazione(esiti, registrate) {
   err.esiti = esiti;
   err.registrate = registrate;
   return err;
+}
+
+/** The targa of an element, the identity of its gesture; null when absent. */
+function targaDi(el) {
+  return el && typeof el.client_op_id === "string" && el.client_op_id !== "" ? el.client_op_id : null;
 }
 
 const STATI_CHIUSI = Object.freeze(["presa", "saltata", "sospesa"]);
@@ -471,8 +477,45 @@ export class SyncRepository {
       // The copy catches up at the next read of the Mini.
     }
     if (corpo && corpo.avviso && typeof corpo.avviso === "object") {
-      await this._avvisaSuIntervalloMinimo(el, el.logs || [], corpo.avviso);
+      const scritto = await this._avvisaSuIntervalloMinimo(el, el.logs || [], corpo.avviso);
+      // SENTINEL_S2B_AVVISO_NON_PERSO -- rilievo 6 of S2: nothing waits to be
+      // redelivered on this path, so a notice the store could not persist is
+      // kept in memory and still shown, never lost in silence.
+      if (!scritto) await this._avvisoInMemoria(el, el.logs || [], corpo.avviso);
     }
+  }
+
+  /**
+   * S2b, rilievo 6: the "due dosi molto vicine" notice of a presa registered
+   * in line, kept in memory when it could not be persisted. The facts are
+   * those of `_avvisaSuIntervalloMinimo`; a farmaco that cannot be read leaves
+   * the name out, and the card degrades. Never throws.
+   */
+  async _avvisoInMemoria(element, rows, avviso) {
+    let nome = null;
+    try {
+      const farmaco = await this._local.getFarmaco(element.farmaco_id);
+      nome = farmaco && typeof farmaco.nome === "string" ? farmaco.nome : null;
+    } catch {
+      nome = null;
+    }
+    const presa = Array.isArray(rows) ? rows.find((r) => r && r.stato === "presa") : null;
+    tieniAvvisoInMemoria({
+      client_op_id: element.client_op_id,
+      farmaco_nome: nome,
+      dose_numero: element.dose_numero,
+      data: element.data,
+      ora_tocco: element.created_at,
+      op: element.op,
+      motivo: MOTIVI_AVVISO.INTERVALLO_MINIMO,
+      dettagli: {
+        lato: avviso.lato,
+        minuti_dalla_vicina: avviso.minuti_dalla_vicina,
+        intervallo_minimo_minuti: avviso.intervallo_minimo_minuti,
+        ora_effettiva: presa ? (presa.ora_effettiva ?? null) : null,
+        ora_effettiva_vicina: avviso.ora_effettiva_vicina ?? null,
+      },
+    });
   }
 
   /** One outcome record, for the primary row of an element. */
@@ -497,7 +540,32 @@ export class SyncRepository {
       stato_mini: null,
       ora_mini: null,
       quando_ms: Date.now(),
+      // S2b, decision 14: the values of the dose, for a dose that leaves the plan.
+      ...valoriDellaDose(riga),
+      // SENTINEL_S2B_ESITO_CON_TARGA -- the targa of the gesture: the late end
+      // of its request touches this outcome only (answer to the first closing
+      // of 2026-12-26).
+      client_op_id: targaDi(el),
     };
+  }
+
+  /**
+   * SENTINEL_S2B_LEGGI_DOSE
+   * The bare reread of ONE dose from the Mini, within W2, before "Correggi a
+   * presa" sends anything (choice 2 A of 2026-12-26): /undo removes a presa
+   * too, so the road goes on only when the Mini holds the dose saltata or
+   * open. Never throws.
+   * @param {{farmaco_id: number, data: string, dose_numero: number}} dose
+   * @returns {Promise<{risposto: boolean, riga: object|null}>}
+   */
+  async leggiDoseDalMini({ farmaco_id, data, dose_numero }) {
+    try {
+      const chiave = chiaveEsito({ farmaco_id, data, dose_numero });
+      const letture = await this._rileggi([{ chiave, farmaco_id, data, dose_numero }]);
+      return letture.get(chiave) ?? { risposto: false, riga: null };
+    } catch {
+      return { risposto: false, riga: null };
+    }
   }
 
   /** Classify one record against the reread; `esito: null` = registered. */
@@ -595,6 +663,8 @@ export class SyncRepository {
    */
   _seguiLaRichiestaAperta(el, chiamata, inviataMs) {
     const chiave = chiaveEsito((el.logs || [])[0] || {});
+    // SENTINEL_S2B_FINE_CON_TARGA -- the end names its gesture (S2b).
+    const client_op_id = targaDi(el);
     this._aperte.set(chiave, { inviataMs });
     chiamata.then(
       async (valore) => {
@@ -602,7 +672,7 @@ export class SyncRepository {
         this._unreachable = false;
         this._timbraRisposta();
         await this._dopoLaConsegna(el, valore);
-        this._notifica({ chiave, tipo: "registrata" });
+        this._notifica({ chiave, tipo: "registrata", client_op_id });
       },
       (err) => {
         this._aperte.delete(chiave);
@@ -610,10 +680,10 @@ export class SyncRepository {
         if (codice && codice !== "DB_UNAVAILABLE") {
           this._unreachable = false;
           this._timbraRisposta();
-          this._notifica({ chiave, tipo: "rifiutata", causa: causaDelRifiuto(codice) });
+          this._notifica({ chiave, tipo: "rifiutata", causa: causaDelRifiuto(codice), client_op_id });
           return;
         }
-        this._notifica({ chiave, tipo: "chiusa" });
+        this._notifica({ chiave, tipo: "chiusa", client_op_id });
       }
     );
   }

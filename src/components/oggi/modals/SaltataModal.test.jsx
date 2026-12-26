@@ -3,7 +3,7 @@
 // correggi a presa via timepick, overlay + header close, a11y focus
 // mount activation, a11y Escape.
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { renderWithProvider, buildTestPlan } from '../../../test/renderHelpers.jsx';
 import { SaltataModal } from './SaltataModal.jsx';
 
@@ -55,30 +55,46 @@ describe('SaltataModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('timepick submode dispatches onSetTime(entry, hhmm) + onClose on confirm', () => {
-    const { props } = renderModal();
+  it('Correggi a presa: the clock dispatches onSetTime(entry, {day, hour}) + onClose on confirm', () => {
+    const { props } = renderModal({ adesso: () => new Date('2026-04-19T12:00:00') });
     fireEvent.click(screen.getByRole('button', { name: /L'ho presa alle/i }));
-    const timeInput = screen.getByLabelText('Orario di assunzione');
-    fireEvent.change(timeInput, { target: { value: '10:42' } });
+    fireEvent.click(within(screen.getByRole('group', { name: 'Giorno' })).getByRole('button', { name: 'Ieri 18/04' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Ora' })).getByRole('button', { name: '10' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Minuti' })).getByRole('button', { name: '42' }));
     fireEvent.click(screen.getByRole('button', { name: /Registra assunzione/i }));
     expect(props.onSetTime).toHaveBeenCalledTimes(1);
-    expect(props.onSetTime).toHaveBeenCalledWith(SALTATA_ENTRY, '10:42');
+    expect(props.onSetTime).toHaveBeenCalledWith(SALTATA_ENTRY, { dataEffettiva: '2026-04-18', oraEffettiva: '10:42' });
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('closes on overlay click and on close-button click; cross-day hint visible for yesterday entry in timepick', () => {
+  it('decisione 22: Correggi a presa si apre senza giorno e senza ora, e un ora futura non passa', () => {
+    // SENTINEL_S2B_PIN_CORREGGI_OROLOGIO
+    const { props } = renderModal({ adesso: () => new Date('2026-04-19T12:00:00') });
+    fireEvent.click(screen.getByRole('button', { name: /L'ho presa alle/i }));
+    const orologio = screen.getByTestId('orologio-presa');
+    expect(within(orologio).queryAllByRole('button', { pressed: true })).toHaveLength(0);
+    expect(screen.getByRole('button', { name: /Registra assunzione/i })).toBeDisabled();
+    fireEvent.click(within(screen.getByRole('group', { name: 'Giorno' })).getByRole('button', { name: 'Oggi 19/04' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Ora' })).getByRole('button', { name: '13' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Minuti' })).getByRole('button', { name: '00' }));
+    expect(screen.getByRole('button', { name: /Registra assunzione/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /Registra assunzione/i }));
+    expect(props.onSetTime).not.toHaveBeenCalled();
+  });
+
+  it('closes on overlay click and on close-button click; the clock names Ieri and Oggi for a dose of yesterday', () => {
     // Overlay close.
     const first = renderModal();
     fireEvent.click(first.getByTestId('saltata-modal'));
     expect(first.props.onClose).toHaveBeenCalledTimes(1);
     first.unmount();
 
-    // Yesterday entry shows the hint only inside timepick submode.
+    // A dose of yesterday: the clock offers Ieri and Oggi with their date.
     const yesterdayEntry = { ...SALTATA_ENTRY, dateStr: '2026-04-18' };
     const second = renderModal({ entry: yesterdayEntry });
-    expect(screen.queryByTestId('cross-day-hint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /L'ho presa alle/i }));
-    expect(screen.getByTestId('cross-day-hint')).toHaveTextContent('Ieri — 18/04');
+    const giorni = within(screen.getByRole('group', { name: 'Giorno' })).getAllByRole('button');
+    expect(giorni.map((b) => b.textContent)).toEqual(['Ieri 18/04', 'Oggi 19/04']);
     // Header close button.
     fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
     expect(second.props.onClose).toHaveBeenCalledTimes(1);
