@@ -227,6 +227,9 @@ vincolo:
   misura.
 - **Riscrivere una citazione storica e M3 applicato al record.** Vale per hash di
   commit, numeri di sessione e valori dichiarati in voci passate.
+- **Cio che nell'app si vede e si tocca**, finche Roberto non ha ratificato i
+  requisiti della UI (voce 12 dello STATO). Sola eccezione: una correzione
+  urgente decisa da lui. Decisione 4 del 2026-12-28.
 
 ---
 

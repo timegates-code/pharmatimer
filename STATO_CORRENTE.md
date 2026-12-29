@@ -3,33 +3,23 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- S2b, la condizione 5 e le dosi dei giorni passati
-2026-12-26: decisioni 1-3, 5 e 13-22, risposte a F1 e alla fermata 1. Niente
-deploy ne Mini. Oltre T+n una dose non registrata sta in cima, "Da registrare",
-senza PRESA ne recupero; un orologio solo, giorno e ora da scegliere; la copia
-del telefono con la sua eta; gli esiti delle dosi uscite dal piano in cima; la
-dose dopo a intervallo non perde PRESA ne torna da prendere oltre T+n. Rilievi
-1, 2, 5 e 6 di S2 fatti. D1 porta `167b580`, le parti 2-4 di `b6f8a6c`, S2a e
-S2b; prima, a Roberto: account nel monitor e `MONITOR_URL=https://...` nel
-`.env.dev` del Mini, mai nel repo.
+## Ultima sessione -- D1, il deploy di S2a, S2b e del fermo visibile
+2026-12-28: `d1506fe` sul Mini alle 21:55 con `pt-d1.sh`: tutto torna, prese
+uguali, nessun ritorno. Telefono 22:28-23:33 senza salvare: client nuovo
+subito; tornano i punti 1-3 e 6, il 4 a meta, 5 e 7 non fatti. Decisioni del
+28/12: voce 11 punto 6, voce 12, CLAUDE.md 7. Prossimo scope: il recupero.
 
 ## In esercizio
-- 13/11: canale Web Push in produzione dal 06/10; dalle 13:18 codice
-  `2de8185`, col formato delle notifiche di `02e7cbf` e la guardia del
-  minimo su `/recupero` di `6fa9079`, che agisce solo su un farmaco col
-  minimo: al 13/11 nessuno. Prima del primo restano le due verifiche
-  della decisione 9 dell'11/11, che stanno nella riga della voce 1 di
-  `docs/chiuse-stato.tsv`.
-- 13/11: bundle `index-CpEj02dF`, lo stesso del 07/11; uvicorn su
-  `TCP *:8000` IPv4, anche in LAN.
-- 13/11: ritorno, se servisse: la foto `predeploy-minimo-20261113` in
-  `~/PharmaTimer/backups/`, coi due plist; rsync dalla foto, plist, bootout
-  e bootstrap, senza `pip install -e`. La v07 resta; i dati non si toccano.
-- 13/11: le foto `predeploy-avviso-20261103` e `predeploy-formato-20261107`
-  restano finche Roberto non decide di toglierle.
+- 28/12, 21:55: `d1506fe`, bundle `index-B6Jklqbw`. Ritorno, se servisse:
+  `bash ~/pt-d1/pt-d1.sh ritorno`, dalla foto `predeploy-d1-20261228-215525`
+  in `~/PharmaTimer/backups/`, provata a vuoto; mai i dati.
+- Prima del primo farmaco col minimo, le due verifiche della riga della voce 1
+  di `docs/chiuse-stato.tsv`. 13/11: uvicorn su `TCP *:8000` IPv4, anche in LAN.
 - 06/10: restano la prova sull'iPhone e la settimana di accettazione (17).
 - 03/09: il token e per utente e non si recupera dal server (SHA-256).
 - 03/09: ruotarlo e un UPDATE sul DB di produzione, da ratificare ogni volta.
+- Foto da togliere quando lo decide Roberto: `predeploy-avviso-20261103`,
+  `predeploy-formato-20261107`, `predeploy-minimo-20261113`.
 
 ## Coda di rimedio
 Si esegue, non si rimisura. Ordinata per rischio clinico.
@@ -47,6 +37,19 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
 10. [aperta] **n provvisorio: 60 minuti, uno per tutti i farmaci** (decisione
     15, `N_DA_REGISTRARE_MIN`). Prima delle prese vere lo sostituisce quello
     del medico o del farmacista, farmaco per farmaco.
+11. [aperta] **Prima delle prese vere** (decisione 6 del 27/12), rilievi di
+    `~/pt-uscite/pt-riepilogo-s2b.md` sez. 3: 1) l'autoSkip toglie una presa
+    "non registrata" dentro T+n (M2, M3); 2) "L'hai gia presa?"; 3) profilo
+    o orario cambiati rimettono da prendere oltre T+n; 5) a intervallo, dopo
+    un'incertezza il ricalcolo non si rifa; 9) il bip tace sulle ricalcolate.
+    Punto 6, del 28/12: "Da registrare" divisa per giorno, col giorno fermo
+    in alto e nel foglio "Registra"; fino ad allora li niente prese vere.
+12. [aperta] **La UI si ridefinisce dai requisiti gia scritti per anziani e
+    caregiver** (decisioni 2-3 del 28/12): recupero, ricerca, confronto,
+    specifiche, codice. Il recupero, sola lettura su tutto il progetto, dice
+    di ogni requisito se c'e, e a meta, manca o e superato: e il prossimo scope.
+    Sedi: Spec 14.5 :1189-1195, 3.9-3.10 :287-315, 11.6 :834-868, 4.8 :472;
+    Changelog Fase 3 :9504, :10860, :10943, :11117. Vincolo in CLAUDE.md 7.
 3. [aperta] **targa annidata nel batch, forma (a) decisa** (M3). Meccanico e
    wire-neutro: `client_op_id` opzionale e ignorato nel modello del ricalcolo,
    e R4 di `ApiRepository.contratto.test.js` perde `it.fails`.
@@ -69,10 +72,8 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
 
 ### Minori, aperti e non urgenti
 - [aperta] **Il gate vicino ai 600 s di un comando di Claude Code** (dec. 4
-  del 14/11). Studio 529 s il 26/12. CI del 26/12 annullata a 20m19s: limite
-  da 20 a 40 min. Macchina variabile: mutazioni 551-901 s, pytest 30-57 s.
-- [aperta] `/api/health` risponde `"version":"0.1.0"` anche a `0.7.7`: il
-  campo e cablato nel router.
+  del 14/11): Studio 529 s il 26/12, mutazioni 551-901 s; limite CI 40 min.
+- [aperta] `/api/health` dice `"version":"0.1.0"` a `0.7.7`: cablato nel router.
 - [aperta] Tre riaperture della PWA non hanno raggiunto il Mini, la quarta si.
   Se ricapita: `api.out.log` e un curl dallo Studio.
 - [aperta] I due typedef `LogAssunzione` divergono sull'opzionalita
@@ -81,15 +82,13 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
   verifica `tipo_frequenza='fisso_date'` con `data_specifica` valorizzata.
 - [aperta] `UP042` in ignore in `backend/pyproject.toml`: il Mini gira python
   3.13.12, si puo passare a `StrEnum`, wire-neutro.
-- [aperta] `src/main.jsx`: il commento promette un seed che il CP4 ha
-  disabilitato, e `result.seeded` e sempre falso.
+- [aperta] `src/main.jsx` cita un seed disabilitato; `result.seeded` e falso.
 - [aperta] Otto documenti non sono referenziati ne da `CLAUDE.md` ne da README.
 - [aperta] Sette endpoint backend, i sette storici, non li chiama il frontend.
 - [aperta] npm: due dipendenze non usate e venti non fissate.
-- [aperta] pip `26.1.1` nei venv di Studio e Mini, disponibile `26.2.1`: fuori
-  dal lock, si aggiorna sui due venv o su nessuno. Il 03/11 la `26.3`: lo ha
-  detto il passo 6 del deploy, il cui `pip install -e` parla con PyPI, contro
-  la via del lock di CLAUDE.md 11; il backend di build da li e dedotto.
+- [aperta] pip `26.1.1` nei venv di Studio e Mini; il deploy del 28/12 annuncia
+  la `26.3.1`: fuori dal lock, si aggiorna sui due venv o su nessuno. Il suo
+  `pip install -e` parla con PyPI, contro la via del lock di CLAUDE.md 11.
 - [aperta] L'avviso di fine non ha la guardia per telefono fra due
   iscrizioni (dedotto): `_tenta_avviso` non chiama `_rileggi_telefono`, la
   sola chiave e `uq_push_avviso_fine`, e la Spec 3.13 vuole una decisione per
@@ -137,6 +136,7 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
     o `intervallo_ore` riscrive il passato nella vista (D1-D3, M3); il
     workaround D4 non e normato ed e unidirezionale. Tenere Spec 10.4 o
     ridefinirla; normare D4 o no. Da riaprire PRIMA del primo cambio.
+    Rilievo 10 di S2b: l'orario aggiunto tardi crea dosi passate mai prescritte.
 23. [aperta] **Keychain e file del token dell'utente 2.** La voce
     `pharmatimer-token-2` e stantia (`f33faf3ed991` contro `e93e6178dd6e` nel
     DB); il token vivo sta in `~/pt-token-utente2.txt` e in un appunto.

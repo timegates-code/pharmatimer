@@ -439,6 +439,13 @@
 
 <!-- SENTINEL_MINT_82_SESSIONE_RIMEDIO -->
 
+### #83 -- L-esito-incerto-strade-a-piu-passi
+- Stato: minted
+- Origine: S2b, chiusura del 2026-12-26 (rilievo di Roberto sul diff); decisione 7 di Roberto del 2026-12-27 alle 10:16, scritta a D1 il 2026-12-29
+- Nota: non porta token `LC-*`; e parente stretto di `#70`: un atteso derivato dal codice che il pin deve verificare non e un pin, e una tautologia.
+- Regola: in una strada che manda piu richieste in fila, ogni ramo di fallimento di ogni passo si classifica con la regola 4.1 B del 2026-12-20 (`src/domain/esitoRegistrazione.js`). Mai partito, o rifiutato subito: "non registrata", certa. Partito senza una fine nota, o con la richiesta forse ancora aperta: il gesto resta "da verificare", senza scelte, finche W piu il margine e la rilettura decidono. Chi toglie o cambia esiti -- la fine tardiva, il ramo di successo, l'autoSkip -- tocca solo l'esito del proprio gesto, con la stessa targa (`client_op_id`), e non manda richieste su una dose con una richiesta incerta. **L'atteso di un pin si scrive dalla regola, prima del codice.**
+- Contesto: S2b, "Correggi a presa": rilettura, `/undo`, `/presa`. Nel diff della prima chiusura un `/undo` incerto dava "non registrata" alla presa, e la sua fine tardiva toglieva la presa dichiarata (M2, poi M1); il pin pretendeva proprio il difetto, perche il suo atteso era derivato dal codice e non dalla regola. Per ogni strada nuova: elencare i rami di fallimento di ogni passo e scriverne l'atteso dalla regola prima del codice; poi cercare gli ascoltatori e i rami di successo che rimuovono esiti, e le altre strade che mandano richieste sulla stessa dose.
+
 ---
 
 ## Candidate (pronte al mint, sbloccate dalla creazione del registro -- par.130)
