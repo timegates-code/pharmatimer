@@ -9,9 +9,10 @@
 // two minimal gestures needed to take the view from read-only to functional:
 //   - PRESA button for non-done states (prevista / ricalcolata / prossima /
 //     in_attesa / in_ritardo), mounted only when `onPresa` is provided
-//   - check ✓ button for stato === 'presa', clickable (dashed border + pulse
-//     animation + UNDO overlay) iff `isLastPreso && onUndo`, otherwise rendered
-//     as a disabled solid-border glyph
+//   - check ✓ for stato === 'presa'. Since decision 8 of 2026-12-30 it is the
+//     same on every dose taken, with the word "Presa" under it, and it opens
+//     the confirmation sheet, as the body of the card does: the check of "the
+//     last presa", dashed and pulsing, that undid it with one tap, is gone.
 //
 // Sessione 7c-1 (AMB-7c-1.L): four tap affordances added to open the modals
 // wired in OggiView:
@@ -37,26 +38,19 @@
 //   - Root div also carries `tabIndex={-1}` so programmatic `.focus()`
 //     from the hook's restore chain actually works on a plain `<div>`
 //     (AMB-7d-1.D/E clarification, discovered in CP browser 5).
-//   - §6.33 closed by REMOVAL rather than resize: IconUndo overlay
-//     deleted. The dashed border + pulse animation + `aria-label=
-//     "Annulla ultima presa"` already communicate the affordance
-//     (visual + a11y). Scaling the overlay 10→14→18 proved the
-//     overlay position was the wrong affordance anyway — removing it
-//     reduces visual noise and keeps the check button clean.
 //   - Every modal-opening handler (ALTRO, SALTATA label+circle, SOSPESA
 //     label+circle, gap TapBadge) now forwards `e.currentTarget` as the
 //     second argument so OggiView can capture the trigger element for
 //     focus restore. Signature change is isolated to modal openers —
-//     onPresa / onUndo retain the single-arg contract.
+//     onPresa retains the single-arg contract.
 //
 // Sessione 7d-2 CP5 (AMB-7d-2p2.D/H, §6.41):
 //   - New optional prop `onUndoTap(entry, triggerEl)` opens UndoModal on
 //     tap of the Card body when stato === 'presa'. When provided, the
 //     TIME / SEPARATOR / CONTENT triplet is wrapped in a transparent
-//     `<button>` sibling that does NOT include the ACTION AREA — the
-//     dashed check ✓ keeps its own `onUndo` handler (UNDO direct via
-//     stack, AMB-D). HTML-valid by construction: check button is a
-//     sibling of the wrapper, not a descendant.
+//     `<button>` sibling that does NOT include the ACTION AREA. HTML-valid
+//     by construction: the check button is a sibling of the wrapper, not a
+//     descendant. Both open the same sheet.
 //   - Root `tabIndex={-1}` preserved (§6.54). The wrapper button is
 //     keyboard-focusable on its own via Tab order.
 //
@@ -106,10 +100,8 @@
 //   - Enum-aligned token keys from CP1 rename (§6.28): cardBg/cardBorder
 //     now index as {presa, prossima, in_attesa, in_ritardo, saltata, sospesa}.
 //
-// pulse-border keyframe:
-//   The `pulse-border 2s infinite` animation on the check button is defined
-//   in OggiView's inline <style> block (alongside scaduta-pulse and
-//   flash-alert) so keyframes travel with their only consumer.
+// Repeated taps: the buttons that register a dose or open the sheet of a dose
+// taken carry `data-tocco`, read by hooks/useToccoRipetuto.js.
 // ============================================================
 
 import {
@@ -120,6 +112,10 @@ import {
   DA_REGISTRARE_ETICHETTA,
   DA_REGISTRARE_RIGA,
   DA_REGISTRARE_AZIONE,
+  // SENTINEL_RA_IMPORT_CARD
+  PRESA_ETICHETTA,
+  PRESA_APRI,
+  testoGiornoPresa,
 } from '../../utils/testi.js';
 import {
   bloccaCard,
@@ -182,6 +178,15 @@ function extractHHMM(s) {
 }
 
 /**
+ * The day the pill was taken, 'YYYY-MM-DD', or null when `ora_effettiva` does
+ * not carry one ('HH:MM' alone: the day of the dose).
+ */
+function giornoDellaPresa(oraEffettiva) {
+  const m = typeof oraEffettiva === 'string' ? /^(\d{4}-\d{2}-\d{2})[T ]/.exec(oraEffettiva) : null;
+  return m ? m[1] : null;
+}
+
+/**
  * Mockup-exact formatter for the "Ritardo/Anticipo" value under ora_effettiva.
  * Narrow column = terse strings: "45 min", "1h 15", "2h". NOT the same as
  * formatDuration() from uiState.js (which always appends "min").
@@ -201,14 +206,19 @@ function formatPresaValue(abs) {
  *   state: 'presa'|'prossima'|'in_attesa'|'in_ritardo'|'saltata'|'sospesa',
  *   isFlashing?: boolean,
  *   onPresa?: (entry: import('../../domain/types.js').PlanEntry) => void,
- *   onUndo?:  (entry: import('../../domain/types.js').PlanEntry) => void,
  *   onUndoTap?: (entry: import('../../domain/types.js').PlanEntry, triggerEl: HTMLElement) => void,
  *   onAltro?: (entry: import('../../domain/types.js').PlanEntry, triggerEl: HTMLElement) => void,
  *   onSaltataTap?: (entry: import('../../domain/types.js').PlanEntry, triggerEl: HTMLElement) => void,
  *   onSospesaTap?: (entry: import('../../domain/types.js').PlanEntry, triggerEl: HTMLElement) => void,
  *   onGapTap?: (entry: import('../../domain/types.js').PlanEntry, triggerEl: HTMLElement | undefined) => void,
- *   isLastPreso?: boolean,
+ *   attesa?: string|null,
+ *   avvisoTocco?: string|null,
  * }} props
+ *
+ * `attesa` (decision 7 of 2026-12-30): the line that says after which dose
+ * this one comes. With it there is no PRESA, and its place stays empty.
+ * `avvisoTocco`: the notice of a repeated tap that did not register this dose
+ * (change h), under PRESA.
  *
  * All `on*` props are OPTIONAL by contract. Existing 7b-1 tests that render
  * DoseCard without any handler must keep passing. When a handler is absent,
@@ -220,13 +230,13 @@ export function DoseCard({
   state,
   isFlashing = false,
   onPresa,
-  onUndo,
   onUndoTap,
   onAltro,
   onSaltataTap,
   onSospesaTap,
   onGapTap,
-  isLastPreso = false,
+  attesa = null,
+  avvisoTocco = null,
   bucketDateStr,
   // S2a: the outcome of the registration of this dose, and its two doors.
   esito = null,
@@ -337,10 +347,13 @@ export function DoseCard({
   // registrazione" and one door, "Registra", that opens its three choices.
   const daRegistrare = state === 'da_registrare';
 
-  // Undo is actually enabled only if BOTH conditions hold.
-  const undoEnabled = isPresa && isLastPreso && !bloccata && typeof onUndo === 'function';
   // PRESA button shown only for non-done states AND only when onPresa is provided.
   const showPresaButton = !isDone && !nonRisolvibile && !bloccata && !daRegistrare && typeof onPresa === 'function';
+  // SENTINEL_RA_CARD_SENZA_PRESA -- decision 7 of 2026-12-30: a dose of the
+  // same farmaco comes first. ALTRO stays where it is, the place of PRESA stays
+  // empty -- nothing to tap there by mistake -- and the line says why.
+  const aspetta = showPresaButton && typeof attesa === 'string' && attesa !== '';
+  const avvisa = showPresaButton && !aspetta && typeof avvisoTocco === 'string' && avvisoTocco !== '';
   // ALTRO pill shown only for non-done states AND only when onAltro is provided (7c-1).
   const showAltroButton = !isDone && !nonRisolvibile && !bloccata && !daRegistrare && typeof onAltro === 'function';
   // Saltata / sospesa tap wiring (7c-1).
@@ -350,8 +363,14 @@ export function DoseCard({
   // provided AND the residual gap (after any applied recupero) is positive.
   const hasGapTap =
     typeof onGapTap === 'function' && gapResiduo > 0 && !isExtendedFarmaco && !bloccata && !daRegistrare;
-  // 7d-2 CP5: Card body wrapper for isPresa state opens UndoModal.
+  // 7d-2 CP5: Card body wrapper for isPresa state opens UndoModal, and so does
+  // the check (decision 8 of 2026-12-30). Never with the registration in flight
+  // or to verify.
   const undoTapEnabled = isPresa && !bloccata && typeof onUndoTap === 'function';
+  // The day of the pill, only when it is not the day the card is under.
+  const giornoPresa = isPresa ? giornoDellaPresa(entry.ora_effettiva) : null;
+  const altroGiorno =
+    giornoPresa !== null && giornoPresa !== (bucketDateStr ?? entry.dateStr) ? testoGiornoPresa(giornoPresa) : null;
 
   const testoEsito = testoEsitoRegistrazione(esito);
   // A presa "non registrata" past T + n offers the three choices (decision
@@ -602,7 +621,8 @@ export function DoseCard({
     <button
       type="button"
       onClick={(e) => onUndoTap(entry, e.currentTarget)}
-      aria-label="Annulla dose presa"
+      aria-label={PRESA_APRI}
+      data-tocco="apre"
       className="flex items-center gap-2 flex-1 min-w-0 bg-transparent border-0 p-0 text-left cursor-pointer"
     >
       {timeColumn}
@@ -638,23 +658,36 @@ export function DoseCard({
 
         {/* ACTION AREA (sibling of body; never nested inside wrapper) */}
         {isPresa ? (
+          // SENTINEL_RA_SPUNTA -- the same figure on every dose taken: it opens
+          // the sheet and undoes nothing. `aria-disabled` and not `disabled`:
+          // the figure stays readable while the registration is in flight.
           <button
             type="button"
-            onClick={undoEnabled ? () => onUndo(entry) : undefined}
-            disabled={!undoEnabled}
-            aria-label={undoEnabled ? 'Annulla ultima presa' : 'Dose presa'}
-            className="flex-shrink-0 w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-90 relative"
-            style={{
-              background: t.checkBg,
-              border: isLastPreso
-                ? `2px dashed ${t.checkBd}`
-                : `2px solid ${t.checkBd}`,
-              cursor: undoEnabled ? 'pointer' : 'default',
-              animation: isLastPreso ? 'pulse-border 2s infinite' : 'none',
-              boxShadow: isLastPreso ? t.tapShadow : 'none',
-            }}
+            onClick={undoTapEnabled ? (e) => onUndoTap(entry, e.currentTarget) : undefined}
+            aria-disabled={undoTapEnabled ? undefined : 'true'}
+            data-testid="spunta-presa"
+            data-tocco={undoTapEnabled ? 'apre' : undefined}
+            className="flex-shrink-0 flex flex-col items-center gap-1 bg-transparent border-0 p-0"
+            style={{ minWidth: 48, minHeight: 48, cursor: undoTapEnabled ? 'pointer' : 'default' }}
           >
-            <IconCheck color={t.checkStroke} />
+            <span
+              className="w-12 h-12 rounded-full flex items-center justify-center"
+              style={{ background: t.checkBg, border: `2px solid ${t.checkBd}` }}
+              aria-hidden="true"
+            >
+              <IconCheck color={t.checkStroke} />
+            </span>
+            <span className="block font-semibold" style={{ fontSize: 16, lineHeight: 1.2, color: t.textPrimary }}>
+              {PRESA_ETICHETTA}
+            </span>
+            {altroGiorno && (
+              <span
+                className="block"
+                style={{ fontSize: 16, lineHeight: 1.2, color: t.textPrimary, fontVariantNumeric: 'tabular-nums' }}
+              >
+                {altroGiorno}
+              </span>
+            )}
           </button>
         ) : isSaltata ? (
           hasSaltataTap ? (
@@ -740,39 +773,64 @@ export function DoseCard({
                 </button>
                 <div
                   className="flex-shrink-0 w-px self-stretch rounded mx-1.5"
-                  style={{ background: t.headerBorder }}
+                  style={{ background: aspetta ? 'transparent' : t.headerBorder }}
                 />
               </>
             )}
-            <button
-              type="button"
-              onClick={() => onPresa(entry)}
-              aria-label="Registra dose presa"
-              className="flex-shrink-0 rounded-full flex items-center justify-center transition-all active:scale-90"
-              style={{
-                width: 52,
-                height: 52,
-                background: t.btnCircleBg,
-                border: `2px solid ${t.btnCircleBd}`,
-                cursor: 'pointer',
-                boxShadow: t.tapShadow,
-              }}
-            >
-              <span
+            {aspetta ? (
+              <div className="flex-shrink-0" style={{ width: 52, height: 52 }} aria-hidden="true" />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onPresa(entry)}
+                aria-label="Registra dose presa"
+                data-tocco="registra"
+                data-tocco-presa=""
+                className="flex-shrink-0 rounded-full flex items-center justify-center transition-all active:scale-90"
                 style={{
-                  fontSize: 10,
-                  fontWeight: 800,
-                  color: t.blue,
-                  letterSpacing: '0.03em',
-                  lineHeight: 1,
+                  width: 52,
+                  height: 52,
+                  background: t.btnCircleBg,
+                  border: `2px solid ${t.btnCircleBd}`,
+                  cursor: 'pointer',
+                  boxShadow: t.tapShadow,
                 }}
               >
-                PRESA
-              </span>
-            </button>
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    color: t.blue,
+                    letterSpacing: '0.03em',
+                    lineHeight: 1,
+                  }}
+                >
+                  PRESA
+                </span>
+              </button>
+            )}
           </>
         ) : null}
       </div>
+
+      {aspetta && (
+        <p className="px-3 pb-3" style={{ fontSize: 16, lineHeight: 1.35, color: t.textPrimary }} data-testid="riga-attesa">
+          {attesa}
+        </p>
+      )}
+
+      {/* SENTINEL_RA_AVVISO_TOCCO -- change h: on the card of the dose that was
+          not registered, under PRESA, in the colours of a warning. */}
+      {avvisa && (
+        <p
+          role="status"
+          className="mx-3 mb-3 px-3 py-2 rounded-lg"
+          style={{ fontSize: 16, lineHeight: 1.35, background: t.warnBg, color: t.warnTx, border: `1px solid ${t.warnBd}` }}
+          data-testid="avviso-tocco"
+        >
+          {avvisoTocco}
+        </p>
+      )}
 
       {/* SENTINEL_S2A_CARD_ESITO -- the outcome of the registration: icon
           PLUS text, never colour alone. */}

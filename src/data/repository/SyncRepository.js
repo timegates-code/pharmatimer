@@ -66,6 +66,7 @@ import {
   bersaglioDi,
   causaDelRifiuto,
   classificaEsito,
+  presaNellEsito,
   valoriDellaDose,
 } from "../../domain/esitoRegistrazione.js";
 import { RepositoryError } from "./RepositoryError.js";
@@ -749,7 +750,9 @@ export class SyncRepository {
   /**
    * Store the outcomes in their two seats: localStorage for the app, the
    * worker's copy in IndexedDB (point 1 A of 2026-12-20). The copy lists the
-   * open outcomes of a presa and the presa elements left in the old queue.
+   * open outcomes of a presa and the presa elements left in the old queue. A
+   * presa that another gesture on the same dose carries counts too (rule 5 of
+   * 2026-12-30). SENTINEL_RA_COPIA_WORKER
    * Never throws.
    * @param {Record<string, object>} esiti
    */
@@ -757,8 +760,9 @@ export class SyncRepository {
     salvaEsitiSalvati(esiti);
     const voci = [];
     for (const e of Object.values(esiti || {})) {
-      if (e && e.presa === true) {
-        voci.push({ farmaco_id: e.farmaco_id, data: e.data, dose_numero: e.dose_numero, ora_tocco: e.ora_tocco ?? null });
+      const presa = presaNellEsito(e);
+      if (presa) {
+        voci.push({ farmaco_id: e.farmaco_id, data: e.data, dose_numero: e.dose_numero, ora_tocco: presa.ora_tocco ?? null });
       }
     }
     try {

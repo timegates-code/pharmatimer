@@ -143,7 +143,6 @@ describe('AppProvider — dual-mode (Sessione 7d-2 CP2)', () => {
     expect(last).not.toHaveProperty('nomeUtente');
     // Non-seeded fields preserved from initialState (NOT wiped).
     expect(last.plan).toEqual([]);
-    expect(last.presoStack).toEqual([]);
     expect(last.impostazioni).toEqual({});
     expect(last.error).toBeNull();
   });

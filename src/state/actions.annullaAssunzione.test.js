@@ -4,8 +4,8 @@
 // ============================================================
 //
 // Scope:
-//   (1) Success: COMMIT_APPLY_RESULT then REMOVE_PRESO_KEY dispatched in
-//       order; repo.upsertLogsBatch called once.
+//   (1) Success: COMMIT_APPLY_RESULT dispatched, repo.upsertLogsBatch called
+//       once, and the dose undone is the one asked for, never "the last".
 //   (2) Guard DOWNSTREAM_USER_EDITS: SET_ERROR dispatched with
 //       kind:'domain' and code:'DOWNSTREAM_USER_EDITS' when N+1 is 'presa';
 //       no commit, no persist.
@@ -92,18 +92,13 @@ function buildGuardFailPlan() {
   return [target, nextUserPresa];
 }
 
-function makeHarness({ plan, presoStack = [] }) {
-  let state = { plan, presoStack, simulatedNow: null, prompt: null };
+function makeHarness({ plan }) {
+  let state = { plan, simulatedNow: null, prompt: null };
   const dispatched = [];
   const dispatch = (a) => {
     dispatched.push(a);
     if (a.type === 'COMMIT_APPLY_RESULT') {
       state = { ...state, plan: a.payload.plan, prompt: a.payload.prompt };
-    } else if (a.type === 'REMOVE_PRESO_KEY') {
-      state = {
-        ...state,
-        presoStack: state.presoStack.filter((k) => k !== a.payload),
-      };
     } else if (a.type === 'SET_PLAN') {
       state = { ...state, plan: a.payload };
     }
@@ -115,43 +110,46 @@ function makeHarness({ plan, presoStack = [] }) {
 }
 
 describe('annullaAssunzione thunk (Sessione 7d-2 CP4, §6.41)', () => {
-  it('success: dispatches COMMIT_APPLY_RESULT then REMOVE_PRESO_KEY and persists logs', async () => {
+  it('success: dispatches COMMIT_APPLY_RESULT and persists logs', async () => {
     const plan = buildHappyPlan();
     const targetKey = plan[0].key;
-    const { actions, dispatched, repo } = makeHarness({
-      plan,
-      presoStack: [targetKey],
-    });
+    const { actions, dispatched, repo } = makeHarness({ plan });
 
     const result = await actions.annullaAssunzione(targetKey);
 
     expect(result).toEqual({ ok: true });
-    const types = dispatched.map((a) => a.type);
-    expect(types).toContain('COMMIT_APPLY_RESULT');
-    expect(types).toContain('REMOVE_PRESO_KEY');
-    expect(types.indexOf('REMOVE_PRESO_KEY')).toBeGreaterThan(
-      types.indexOf('COMMIT_APPLY_RESULT')
-    );
+    expect(dispatched.map((a) => a.type)).toContain('COMMIT_APPLY_RESULT');
     expect(repo.upsertLogsBatch).toHaveBeenCalledTimes(1);
+  });
 
-    const removeAction = dispatched.find((a) => a.type === 'REMOVE_PRESO_KEY');
-    expect(removeAction.payload).toBe(targetKey);
+  it('annulla la dose chiesta e nessun altra, anche se non e la presa piu recente', async () => {
+    // SENTINEL_RA_PIN_ANNULLA_CHIESTA -- cause 11: until 2026-12-30 "annulla
+    // ultima" chose the dose by itself, ordering by the hour without the day.
+    const altro = { ...FARMACO, id: 2, tipo_frequenza: 'fisso', intervallo_ore: null };
+    const chiesta = makeEntry({ stato: 'presa', ora_effettiva: '2026-04-21T10:00:00' });
+    const piuRecente = {
+      ...makeEntry({ stato: 'presa', ora_effettiva: '2026-04-21T11:00:00' }),
+      key: '2026-04-21-2-1', farmaco: altro, orario: { ...ORARIO_1, id: 21, farmaco_id: 2 },
+    };
+    const { actions, repo } = makeHarness({ plan: [chiesta, piuRecente] });
+    await actions.annullaAssunzione(chiesta.key);
+    const [righe, op] = repo.upsertLogsBatch.mock.calls[0];
+    expect(op).toBe('annullaAssunzione');
+    expect(righe.map((l) => `${l.data}-${l.farmaco_id}-${l.dose_numero}:${l.stato}`)).toEqual([
+      `${chiesta.key}:prevista`,
+    ]);
   });
 
   it('guard fail: dispatches SET_ERROR with code DOWNSTREAM_USER_EDITS; no commit nor persist', async () => {
     const plan = buildGuardFailPlan();
     const targetKey = plan[0].key;
-    const { actions, dispatched, repo } = makeHarness({
-      plan,
-      presoStack: [targetKey],
-    });
+    const { actions, dispatched, repo } = makeHarness({ plan });
 
     const result = await actions.annullaAssunzione(targetKey);
 
     expect(result).toEqual({ ok: false, code: 'DOWNSTREAM_USER_EDITS' });
     const types = dispatched.map((a) => a.type);
     expect(types).not.toContain('COMMIT_APPLY_RESULT');
-    expect(types).not.toContain('REMOVE_PRESO_KEY');
 
     const errorAction = dispatched.find((a) => a.type === 'SET_ERROR');
     expect(errorAction).toBeDefined();

@@ -2,7 +2,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   selectCountersForDay,
-  selectUltimaPresa,
   selectEntryByKey,
   selectPromptEntry,
   selectEntriesForDay,
@@ -146,19 +145,6 @@ describe('selectCountersForDay', () => {
     expect(out.inRitardo).toBe(0);
     expect(out.prossimoIn).toBeNull();
     expect(out.restanti).toBe(1); // pending still counted, just not classified
-  });
-});
-
-describe('selectUltimaPresa', () => {
-  it('returns null when presoStack is empty', () => {
-    const state = { presoStack: [] };
-    expect(selectUltimaPresa(state)).toBeNull();
-  });
-
-  it('returns the key at the top of the stack (most recent push) when presoStack has entries', () => {
-    // Push order: k1 → k2 → k3. Top = 'k3'.
-    const state = { presoStack: ['k1', 'k2', 'k3'] };
-    expect(selectUltimaPresa(state)).toBe('k3');
   });
 });
 

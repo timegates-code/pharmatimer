@@ -5,12 +5,13 @@
 // read-only + DEV slider + auto-beep.
 //
 // 7b-2 wiring (AMB-7b-2.D):
-//   - `selectUltimaPresa` consumed for the per-Card `isLastPreso` prop
 //   - `actions.presa(entry.key)` wired via DoseCard's onPresa prop
-//   - `actions.annullaUltima()` wired via DoseCard's onUndo prop
-//   - `@keyframes pulse-border` injected alongside `scaduta-pulse` and
-//     `flash-alert` (same rationale: keyframes live with their consumer
-//     until they graduate to index.css when Step 9 lands notifications).
+//
+// 2026-12-30, decisions 3, 7, 8 and 10 (domain/postoDellaDose.js,
+// hooks/useToccoRipetuto.js): one classification of the cards for the whole
+// plan; no PRESA on a dose that comes after another of its farmaco; a presa is
+// undone only from the sheet of its own card; the taps that keep coming on the
+// same point undo nothing and register no other dose.
 //
 // 7c-1 wiring (AMB-7c-1.K):
 //   - 4 local useState slots for modal open-state, 4 handlers forwarded
@@ -78,26 +79,31 @@ import { useTheme } from '../../hooks/useTheme.js';
 import { useNow } from '../../hooks/useNow.js';
 import { useAutoBeep } from '../../hooks/useAutoBeep.js';
 import { useStickyOffset } from '../../hooks/useStickyOffset.js';
+import { useToccoRipetuto } from '../../hooks/useToccoRipetuto.js';
 import {
   selectCountersForDay,
-  selectUltimaPresa,
   selectPromptEntry,
   selectImpostazione,
   selectAnchorEntry,
   // SENTINEL_S2B_IMPORT_OGGI
   selectDaRegistrare,
   selectEsitiFuoriPiano,
+  // SENTINEL_RA_IMPORT_OGGI
+  selectStatiCard,
+  selectDosiCheAspettano,
+  selectDoveTorna,
 } from '../../state/selectors.js';
 import {
   groupEntriesByDayAndMomento,
-  statoCard as classificaCard,
+  effHHMM,
+  effectiveDateStr,
+  tipoGiorno,
   formatDateLabel,
   formatDateLabelFrom,
   formatDuration,
 } from '../../utils/uiState.js';
 import { minutesToTime, parseIsoDateTime } from '../../utils/time.js';
 import { resolveNow } from '../../utils/now.js';
-import { oltreTn } from '../../domain/daRegistrare.js';
 import { playBeep } from '../../services/audio.js';
 import { DoseCard } from './DoseCard.jsx';
 import { DevTimeSlider } from './DevTimeSlider.jsx';
@@ -118,9 +124,11 @@ import {
   ORARIO_NON_RISOLVIBILE_ETICHETTA,
   DA_REGISTRARE_TITOLO,
   testoEtichettaCopia,
+  testoVieneDopo,
+  testoToccoRipetuto,
 } from '../../utils/testi.js';
 // SENTINEL_S2A_IMPORT_OGGI
-import { bloccaCard, offreRegistraConOra } from '../../domain/esitoRegistrazione.js';
+import { ESITI, bloccaCard, offreRegistraConOra } from '../../domain/esitoRegistrazione.js';
 import RimasteSulTelefono from './RimasteSulTelefono.jsx';
 import FasciaCopia from './FasciaCopia.jsx';
 import EsitiFuoriPiano from './EsitiFuoriPiano.jsx';
@@ -140,9 +148,8 @@ function entryHHMM(entry) {
 }
 
 // Inline CSS: keyframes consumed by DoseCard via className + inline style +
-// slider thumb styling. `pulse-border` is used by the DoseCard check button
-// when `isLastPreso=true` (7b-2). All three animations are simple opacity/
-// filter/shadow effects — no GPU layers, safe for the sticky header.
+// slider thumb styling. Both animations are simple filter/shadow effects —
+// no GPU layers, safe for the sticky header.
 //
 // 7d-2 CP7 (AMB-7d-2p3.G / §6.46+§G): promoted from top-level const to
 // factory function so the :focus-visible ring can consume `t.focusRing`
@@ -166,10 +173,6 @@ function buildCss(t) {
     100% { filter: brightness(1); }
   }
   .animate-flash { animation: flash-alert 1.5s ease-out; }
-  @keyframes pulse-border {
-    0%, 100% { opacity: 1; }
-    50%      { opacity: 0.5; }
-  }
   input[type=range]::-webkit-slider-thumb {
     -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%;
     background: #2563EB; cursor: pointer; border: 2px solid white;
@@ -292,12 +295,22 @@ export default function OggiView() {
   // read by DoseCard via the `isFlashing` prop.
   const flashingKeys = useAutoBeep(todayEntriesDaPrendere, now, playBeep);
 
+  // The one classification of the cards (utils/uiState.js statoCard), at the
+  // instant of `now`: T + n in real minutes, and the prese already declared
+  // (decision 3 of 2026-12-30). The sections, the cards and the recupero that
+  // opens by itself read the same answer.
+  const statiCard = selectStatiCard(state, now.date);
+  // SENTINEL_RA_ASPETTANO -- decision 7: the doses still to come that have no
+  // PRESA, each with the dose it comes after.
+  const aspettano = selectDosiCheAspettano(state, now.date);
+
+  // SENTINEL_RA_TOCCHI_OGGI -- the taps that keep coming on the same point,
+  // for the whole view and its sheets.
+  const tocchi = useToccoRipetuto({ inCorso: (key) => esiti?.[key]?.esito === ESITI.IN_CORSO });
+
   // SENTINEL_S2B_UN_POSTO_SOLO
   // S2b, condition 5: the doses past T + n go to "Da registrare" at the top,
-  // and a dose is in one place only -- there, or at its hour. `adessoMs` is
-  // the instant of `now`: n is counted in real minutes.
-  const adessoMs = now.date.getTime();
-  const copia = state.senzaCollegamento === true;
+  // and a dose is in one place only -- there, or at its hour.
   const daRegistrare = selectDaRegistrare(state, now.date);
   const chiaviDaRegistrare = new Set(daRegistrare.map((e) => e.key));
   const fuoriPiano = selectEsitiFuoriPiano(state);
@@ -307,14 +320,6 @@ export default function OggiView() {
   const counters = useMemo(
     () => selectCountersForDay(state, today, now.date),
     [state, today, now.date]
-  );
-
-  // 7b-2 (AMB-7b-2.D): compute the key of the most recent PRESA action.
-  // Only the Card matching this key renders an interactive UNDO affordance;
-  // every other 'presa' Card shows a solid, non-clickable check glyph.
-  const ultimaPresa = useMemo(
-    () => selectUltimaPresa(state),
-    [state.presoStack]
   );
 
   // 7d-2 CP7 (AMB-7d-2p3.G / §6.46+§G): theme-aware CSS string. Rebuilt
@@ -348,9 +353,11 @@ export default function OggiView() {
     const entry = selectPromptEntry(state);
     if (!entry) return;
     // SENTINEL_S2B_NIENTE_RECUPERO_OLTRE_TN
-    // S2b, condition 5: a dose past T + n is no longer proposed "da
-    // recuperare". The prompt raised on it is set aside, and nothing opens.
-    if (oltreTn(entry, adessoMs)) {
+    // S2b, condition 5: a dose to register -- past T + n, or because of another
+    // presa (decision 3 of 2026-12-30) -- is no longer proposed "da
+    // recuperare", and neither is one with its card blocked by an outcome. The
+    // prompt raised on it is set aside, and nothing opens.
+    if (['da_registrare', 'bloccata'].includes(statiCard.get(entry.key))) {
       actions.dismissPrompt();
       return;
     }
@@ -522,11 +529,27 @@ export default function OggiView() {
     });
   };
 
+  // Choice 3 A and change f: why a card has no PRESA. The day is said when the
+  // dose it comes after is on another day than the card.
+  const rigaAttesa = (entry) => {
+    const prima = aspettano.get(entry.key);
+    if (!prima) return null;
+    const giorno = effectiveDateStr(prima);
+    return testoVieneDopo({
+      hhmm: effHHMM(prima),
+      altroGiorno: giorno !== effectiveDateStr(entry),
+      tipo: tipoGiorno(giorno, today),
+      dateStr: giorno,
+    });
+  };
+
   const renderCard = (entry, statoVisivo, bucketDateStr) => (
     <DoseCard
       entry={entry}
       bucketDateStr={bucketDateStr}
       state={statoVisivo}
+      attesa={rigaAttesa(entry)}
+      avvisoTocco={tocchi.avviso === entry.key ? testoToccoRipetuto(entry.farmaco.nome) : null}
       esito={esiti?.[entry.key] ?? null}
       etichettaCopia={statoVisivo === 'copia' ? testoEtichettaCopia(state.etaCopia) : null}
       onRegistra={apriRegistra}
@@ -543,9 +566,7 @@ export default function OggiView() {
       onHoLetto={(en) => actions.hoLetto(en.key)}
       isFlashing={flashingKeys.has(entry.key)}
       onPresa={() => actions.presa(entry.key)}
-      onUndo={() => actions.annullaUltima()}
       onUndoTap={(en, el) => setUndoModal({ open: true, entry: en, triggerEl: el })}
-      isLastPreso={entry.key === ultimaPresa}
       // 7d-1: modal-opening handlers now capture the
       // trigger element (e.currentTarget) so
       // useModalA11y can restore focus to it on close.
@@ -557,7 +578,7 @@ export default function OggiView() {
   );
 
   return (
-    <>
+    <div {...tocchi.gestori}>
       <style>{cssString}</style>
       <div ref={containerRef} className="min-h-screen pb-24" style={{ maxWidth: 430, margin: '0 auto' }}>
         {/* HEADER */}
@@ -780,12 +801,7 @@ export default function OggiView() {
                       // S2b: the one classification of the cards. A card
                       // blocked by an outcome keeps a neutral look, never
                       // "in ritardo" or "prossima": it is not da prendere (S2a).
-                      const classe = classificaCard(entry, {
-                        now,
-                        adessoMs,
-                        esito: esiti?.[entry.key] ?? null,
-                        copia,
-                      });
+                      const classe = statiCard.get(entry.key);
                       const statoVisivo = classe === 'bloccata' ? 'in_attesa' : classe;
                       return (
                         <div key={entry.key} style={{ marginTop }}>
@@ -809,6 +825,10 @@ export default function OggiView() {
           entry={altroModal.entry}
           todayStr={today}
           triggerRef={{ current: altroModal.triggerEl }}
+          // SENTINEL_RA_FOGLI_SENZA_PRESA -- decision 7, here and in the sheet
+          // of a saltata: no "L'ho presa alle..." on a dose that comes after
+          // another.
+          senzaPresa={aspettano.has(altroModal.entry?.key)}
           onSaltata={(en) => actions.salta(en.key)}
           onSospesa={(en) => actions.sospendi(en.key)}
           // SENTINEL_S2A_REGISTRA_CON_ORA
@@ -833,6 +853,7 @@ export default function OggiView() {
           entry={saltataModal.entry}
           todayStr={today}
           triggerRef={{ current: saltataModal.triggerEl }}
+          senzaPresa={aspettano.has(saltataModal.entry?.key)}
           adesso={adessoOrologio}
           onCambiaInSospesa={(en) => actions.ripristina(en.key, 'sospesa')}
           // SENTINEL_S2B_CORREGGI_DAL_FOGLIO -- decision 22: the road the Mini
@@ -852,7 +873,12 @@ export default function OggiView() {
       {undoModal.open && (
         <UndoModal
           entry={undoModal.entry}
+          oggiStr={today}
+          dove={selectDoveTorna(state, undoModal.entry?.key, now.date)}
+          esito={esiti?.[undoModal.entry?.key] ?? null}
           triggerRef={{ current: undoModal.triggerEl }}
+          // SENTINEL_RA_ANNULLA_QUELLA -- the dose of the card that was tapped,
+          // never "the last one" (decision 8 of 2026-12-30).
           onConfirm={(en) => actions.annullaAssunzione(en.key)}
           onClose={closeUndo}
         />
@@ -872,7 +898,7 @@ export default function OggiView() {
           onClose={closeRecupero}
         />
       )}
-    </>
+    </div>
   );
 }
 

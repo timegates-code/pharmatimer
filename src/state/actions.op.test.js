@@ -43,7 +43,6 @@ function makeHarness() {
     // notifiche non sono materia di questo pin.
     status: 'init',
     simulatedNow: null,
-    presoStack: [KEY],
     impostazioni: {},
     plan: [],
   };
@@ -58,13 +57,14 @@ function makeHarness() {
 // Un caso per thunk. La lista e SCRITTA A MANO di proposito: derivarla
 // da OUTBOX_OPS farebbe seguire al pin una eventuale rimozione invece
 // di romperla, che e il difetto gia evitato in outboxSplitter.test.js.
+// Dalla decisione 8 del 30/12 i gesti sono sei: 'annullaUltima' resta nel
+// vocabolario, append-only, ma nessun gesto lo manda piu.
 const CASI = [
   ['presa', (a) => a.presa(KEY)],
   ['salta', (a) => a.salta(KEY)],
   ['sospendi', (a) => a.sospendi(KEY)],
   ['recupero', (a) => a.recupero(KEY, 30)],
   ['ripristina', (a) => a.ripristina(KEY, 'prevista')],
-  ['annullaUltima', (a) => a.annullaUltima()],
   ['annullaAssunzione', (a) => a.annullaAssunzione(KEY)],
 ];
 
@@ -85,7 +85,7 @@ describe('thunk -> commitApplyResult: il verbo di gesto (Q-OP1 = A)', () => {
     });
   }
 
-  it('i sette verbi osservati appartengono tutti a OUTBOX_OPS', async () => {
+  it('i sei verbi osservati appartengono tutti a OUTBOX_OPS, e annullaUltima ci resta senza gesto', async () => {
     const osservati = [];
     for (const [, invoca] of CASI) {
       vi.mocked(commitApplyResult).mockClear();
@@ -94,11 +94,15 @@ describe('thunk -> commitApplyResult: il verbo di gesto (Q-OP1 = A)', () => {
       osservati.push(vi.mocked(commitApplyResult).mock.calls[0][0].op);
     }
 
-    expect(osservati).toHaveLength(7);
+    expect(osservati).toHaveLength(6);
     for (const op of osservati) {
       expect(OUTBOX_OPS, `verbo fuori vocabolario: ${op}`).toContain(op);
     }
     // Nessun verbo riusato da due gesti diversi.
-    expect(new Set(osservati).size).toBe(7);
+    expect(new Set(osservati).size).toBe(6);
+    // Append-only: un telefono puo avere ancora un annullo salvato col nome
+    // di prima, e il testo delle rimaste lo deve saper dire.
+    expect(OUTBOX_OPS).toContain('annullaUltima');
+    expect(makeHarness().actions.annullaUltima).toBeUndefined();
   });
 });

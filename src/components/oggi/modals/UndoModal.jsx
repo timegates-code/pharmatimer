@@ -1,72 +1,75 @@
 // ============================================================
-// UndoModal — confirm dialog for undoing a specific "presa" dose.
+// UndoModal -- the confirmation sheet of a dose taken.
+// SENTINEL_RA_FOGLIO
+// ------------------------------------------------------------
+// Decisions 2 and 8 of 2026-12-30: a presa is undone in one way only, from
+// here. The check of any dose taken opens this sheet, as the body of its card
+// does (DoseCard onUndoTap). Form A and choice 2 A of F1, for whoever is old
+// (decision 10): buttons of 56 px at least, text of 16 at least, plain words
+// with the day and the hour.
 //
-// Opens from a tap on the Card body when the entry is in state 'presa'
-// (DoseCard onUndoTap — Sessione 7d-2 CP5, AMB-7d-2p2.H).
+//   - "Confermo presa" is first and changes nothing, as a tap outside. There
+//     is no X.
+//   - "Togli la registrazione" undoes that presa (thunk annullaAssunzione) and
+//     says where the dose goes. It stays out of the column of PRESA, 80 px at
+//     the right of the cards: whoever keeps tapping there never reaches it.
+//   - While the undo is on its way, "Annullamento in corso..." in place of the
+//     two buttons. The sheet closes when the undo goes through, and as soon as
+//     the card holds another outcome: after a lost answer the gesture rereads
+//     the whole plan from the Mini, and that read has no limit of time.
+//   - An undo refused by the domain says why here, with "Chiudi":
+//     DOWNSTREAM_USER_EDITS (§6.61), ANNULLAMENTO_DOSE_SUCCESSIVA (S2b, T8).
 //
-// Behaviour (Sessione 7d-2 CP4/5, §6.41 + §6.61):
-//   - Tap "Annulla assunzione" → onConfirm(entry) → thunk annullaAssunzione.
-//     Thunk returns {ok: true} or {ok: false, code: '<DOMAIN_CODE>'}.
-//   - ok=true  → onClose(): Card returns to 'prevista'/'ricalcolata', and
-//                the entry key is removed from presoStack (reducer §6.62).
-//   - ok=false, code='DOWNSTREAM_USER_EDITS' → render in-place banner
-//     explaining that a later dose is blocking the undo. Modal stays open;
-//     user can dismiss via X or overlay.
-//   - ok=false, any other path (repo failure, unknown) → generic banner;
-//     modal stays open; repo rollback already happened in commitApplyResult.
-//
-// Coexistence with UNDO direct (AMB-D):
-//   - The check ✓ dashed-pulse button still invokes onUndo() → thunk
-//     annullaUltima (stack-driven, top-only). That path lives on DoseCard
-//     and does NOT open this modal. UndoModal is raggiunta only via the
-//     Card body wrapper handler (onUndoTap).
-//
-// a11y (AMB-7d-1.C-F applied uniformly via useModalA11y):
-//   - role='dialog' + aria-modal + aria-labelledby
-//   - focus trap on mount, Escape-to-close, restore focus to triggerRef
-//   - Initial focus lands on the first tabbable (header X), matching the
-//     pattern of the 4 modals shipped in 7c-1 / 7d-1. The prompt §11
-//     mention of "focus bottone Annulla" was reconciled against the
-//     existing focus-trap behaviour (documented as D-R5 in §6).
-//
-// AMB-7d-2p2.H + §6.41 + §6.59.
-// =============================================================
+// a11y (AMB-7d-1.C-F, useModalA11y): role dialog, focus trap, Escape closes,
+// focus back to `triggerRef`. The first tabbable is "Confermo presa". While
+// the undo is on its way the only tabbable is its line, so that the trap always
+// has one.
+// ============================================================
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '../../../hooks/useTheme.js';
 import { useModalA11y } from '../../../hooks/useModalA11y.js';
-import { IconX, IconUndo } from '../../shared/Icons.jsx';
-import { testoAnnullamentoRifiutato } from '../../../utils/testi.js';
+import { IconCheck, IconUndo } from '../../shared/Icons.jsx';
+import { effHHMM, effectiveDateStr, tipoGiorno } from '../../../utils/uiState.js';
+import { ESITI } from '../../../domain/esitoRegistrazione.js';
+import {
+  ESITO_ANNULLO_IN_CORSO,
+  FOGLIO_CONFERMO,
+  FOGLIO_TOGLI,
+  FOGLIO_CHIUDI,
+  testoAnnullamentoRifiutato,
+  testoDoseDelFoglio,
+  testoDoveTorna,
+  testoSceltaOrologio,
+} from '../../../utils/testi.js';
 
 const LABEL_ID = 'undo-modal-title';
 
-/**
- * Format ora_effettiva (ISO 'YYYY-MM-DDTHH:MM:SS' or 'HH:MM') to 'HH:MM'.
- */
-function extractHHMM(s) {
-  if (!s) return '';
-  const t = s.indexOf('T');
-  return t >= 0 ? s.slice(t + 1, t + 6) : s.slice(0, 5);
-}
-
-/**
- * Format 'YYYY-MM-DD' to 'DD/MM'.
- */
-function formatDayMonth(dateStr) {
-  if (!dateStr || dateStr.length < 10) return '';
-  return `${dateStr.slice(8, 10)}/${dateStr.slice(5, 7)}`;
+/** The day and the hour of the pill, from 'YYYY-MM-DDTHH:MM:SS' or 'HH:MM'. */
+function presaDi(entry) {
+  const m = /^(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{2}:\d{2})/.exec(entry.ora_effettiva ?? '');
+  return m ? { dateStr: m[1] ?? entry.dateStr, hhmm: m[2] } : null;
 }
 
 /**
  * @param {{
  *   entry: import('../../../domain/types.js').PlanEntry | null,
+ *   oggiStr: string,
+ *   dove?: 'da_prendere'|'da_registrare',
+ *   esito?: object|null,
  *   onConfirm: (entry: import('../../../domain/types.js').PlanEntry) => Promise<{ok: boolean, code?: string}>,
  *   onClose: () => void,
  *   triggerRef?: { current: HTMLElement | null } | null,
  * }} props
+ *
+ * `dove`: where the dose goes when the presa is undone now (state/selectors.js
+ * selectDoveTorna). `esito`: the outcome the card of the dose holds now.
  */
 export function UndoModal({
   entry,
+  oggiStr,
+  dove = 'da_prendere',
+  esito = null,
   onConfirm,
   onClose,
   triggerRef = null,
@@ -75,6 +78,32 @@ export function UndoModal({
   const [errorCode, setErrorCode] = useState(null);
   const [rifiuto, setRifiuto] = useState(null);
   const [busy, setBusy] = useState(false);
+  // The sheet is still the one of this dose: a gesture that ends late, after
+  // it closed, must not close the sheet of another.
+  const vivo = useRef(true);
+  const vistoInCorso = useRef(false);
+
+  useEffect(() => {
+    vivo.current = true;
+    return () => {
+      vivo.current = false;
+    };
+  }, []);
+
+  // SENTINEL_RA_FOGLIO_UNA_VOLTA
+  function chiudi() {
+    if (!vivo.current) return;
+    vivo.current = false;
+    onClose();
+  }
+
+  // SENTINEL_RA_FOGLIO_SI_CHIUDE -- the outcome of THIS undo: seen on its way,
+  // then another one on the card. From here the card speaks.
+  useEffect(() => {
+    if (!busy) return;
+    if (esito?.esito === ESITI.IN_CORSO) vistoInCorso.current = true;
+    else if (esito && vistoInCorso.current) chiudi();
+  }, [busy, esito]);
 
   const { containerRef, modalProps } = useModalA11y({
     isOpen: !!entry,
@@ -84,19 +113,28 @@ export function UndoModal({
   });
 
   if (!entry) return null;
-  const f = entry.farmaco;
-  const hhmm = extractHHMM(entry.ora_effettiva);
-  const dm = formatDayMonth(entry.dateStr);
 
-  async function handleConfirm() {
+  const giornoDose = effectiveDateStr(entry);
+  const rigaDose = testoDoseDelFoglio({
+    hhmm: effHHMM(entry), tipo: tipoGiorno(giornoDose, oggiStr), dateStr: giornoDose,
+  });
+  const presa = presaDi(entry);
+  const rigaPresa = presa
+    ? testoSceltaOrologio(tipoGiorno(presa.dateStr, oggiStr), presa.dateStr, presa.hhmm)
+    : null;
+
+  async function togli() {
     if (busy) return;
+    vistoInCorso.current = false;
     setBusy(true);
     const result = await onConfirm(entry);
-    setBusy(false);
-    if (result?.ok) {
-      onClose();
+    // SENTINEL_RA_FOGLIO_PARLA_LA_CARD -- registered, or not registered with
+    // its outcome on the card.
+    if (result?.ok || result?.code === 'REGISTRAZIONE') {
+      chiudi();
       return;
     }
+    setBusy(false);
     const code = result?.code;
     // S2b, point 2 of 2026-12-26: the undo that would move the next dose
     // across T + n is refused, and the banner says from when it is admitted.
@@ -109,9 +147,29 @@ export function UndoModal({
     setErrorCode(code === 'DOWNSTREAM_USER_EDITS' ? 'DOWNSTREAM_USER_EDITS' : 'GENERIC');
   }
 
+  let motivo = null;
+  if (errorCode === 'DOWNSTREAM_USER_EDITS') {
+    motivo = {
+      testid: 'undo-banner-downstream',
+      titolo: 'Impossibile annullare',
+      riga: 'Una dose successiva è già stata registrata o sospesa. Correggi prima quella.',
+    };
+  } else if (errorCode === 'ANNULLAMENTO_DOSE_SUCCESSIVA' && rifiuto) {
+    motivo = {
+      testid: 'undo-banner-dose-successiva',
+      titolo: rifiuto.titolo,
+      riga: `${rifiuto.riga} ${rifiuto.dalle}`,
+    };
+  } else if (errorCode !== null) {
+    motivo = { testid: 'undo-banner-generic', titolo: "Errore durante l'annullamento", riga: null };
+  }
+
   return (
     <div
       data-testid="undo-modal"
+      data-tocco="chiude"
+      data-tocco-fuori=""
+      data-tocco-dose={entry.key}
       className="fixed inset-0 z-50 flex items-end justify-center"
       style={{ background: t.modalOverlay }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
@@ -122,100 +180,111 @@ export function UndoModal({
         className="w-full max-w-md rounded-t-2xl p-5 pb-8"
         style={{ background: t.modalBg }}
       >
-        <div className="flex items-center justify-between mb-4">
-          <h3 id={LABEL_ID} className="font-bold text-base" style={{ color: t.textPrimary }}>
-            {f.nome}
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Chiudi"
-            className="w-8 h-8 flex items-center justify-center rounded-full"
-            style={{ background: t.modalCloseBtn }}
-          >
-            <IconX color={t.textSecondary} size={14} />
-          </button>
-        </div>
+        <h3 id={LABEL_ID} className="font-bold" style={{ fontSize: 20, lineHeight: 1.3, color: t.textPrimary }}>
+          {entry.farmaco.nome}
+        </h3>
+        {rigaDose && (
+          <p className="mt-1" style={{ fontSize: 16, lineHeight: 1.35, color: t.textPrimary }}>
+            {rigaDose}
+          </p>
+        )}
+        {rigaPresa && (
+          <p className="mt-2 mb-5 font-bold" style={{ fontSize: 18, lineHeight: 1.35, color: t.textPrimary }}>
+            {rigaPresa}
+          </p>
+        )}
 
-        <p className="text-xs mb-4" style={{ color: t.textSecondary }}>
-          Dose presa alle <span style={{ fontVariantNumeric: 'tabular-nums' }}>{hhmm}</span> il {dm}
-        </p>
-
-        {errorCode === 'DOWNSTREAM_USER_EDITS' ? (
-          <div
-            role="alert"
-            data-testid="undo-banner-downstream"
-            className="w-full py-3 rounded-xl text-sm flex items-start gap-2 px-4"
-            style={{
-              background: t.modalAlertBg,
-              color: t.modalAlertTx,
-              border: `1px solid ${t.modalAlertBd}`,
-            }}
-          >
-            <span aria-hidden="true">⚠</span>
-            <div>
-              <div className="font-semibold">Impossibile annullare</div>
-              <div className="text-xs mt-0.5" style={{ color: t.modalAlertSub }}>
-                Una dose successiva è già stata registrata o sospesa.
-                Correggi prima quella.
+        {motivo ? (
+          <>
+            <div
+              role="alert"
+              data-testid={motivo.testid}
+              className="w-full py-3 px-4 rounded-xl flex items-start gap-2"
+              style={{
+                fontSize: 16,
+                lineHeight: 1.35,
+                marginBottom: 24,
+                background: t.modalAlertBg,
+                color: t.modalAlertTx,
+                border: `1px solid ${t.modalAlertBd}`,
+              }}
+            >
+              <span aria-hidden="true">⚠</span>
+              <div>
+                <div className="font-semibold">{motivo.titolo}</div>
+                {motivo.riga && <div className="mt-0.5">{motivo.riga}</div>}
               </div>
             </div>
-          </div>
-        ) : errorCode === 'ANNULLAMENTO_DOSE_SUCCESSIVA' && rifiuto ? (
-          <div
-            role="alert"
-            data-testid="undo-banner-dose-successiva"
-            className="w-full py-3 rounded-xl text-sm flex items-start gap-2 px-4"
-            style={{
-              background: t.modalAlertBg,
-              color: t.modalAlertTx,
-              border: `1px solid ${t.modalAlertBd}`,
-            }}
+            <button
+              type="button"
+              onClick={onClose}
+              data-tocco="chiude"
+              className="rounded-xl font-semibold px-4"
+              style={{
+                width: '100%',
+                minHeight: 56,
+                fontSize: 18,
+                background: t.grayBg,
+                color: t.textPrimary,
+                border: `1px solid ${t.tapBd}`,
+              }}
+            >
+              {FOGLIO_CHIUDI}
+            </button>
+          </>
+        ) : busy ? (
+          <p
+            role="status"
+            tabIndex={0}
+            className="font-semibold py-4"
+            style={{ fontSize: 18, lineHeight: 1.35, color: t.textPrimary }}
           >
-            <span aria-hidden="true">⚠</span>
-            <div>
-              <div className="font-semibold">{rifiuto.titolo}</div>
-              <div className="text-xs mt-0.5" style={{ color: t.modalAlertSub }}>
-                {rifiuto.riga} {rifiuto.dalle}
-              </div>
-            </div>
-          </div>
-        ) : errorCode === 'GENERIC' ? (
-          <div
-            role="alert"
-            data-testid="undo-banner-generic"
-            className="w-full py-3 rounded-xl text-sm flex items-start gap-2 px-4"
-            style={{
-              background: t.modalAlertBg,
-              color: t.modalAlertTx,
-              border: `1px solid ${t.modalAlertBd}`,
-            }}
-          >
-            <span aria-hidden="true">⚠</span>
-            <div className="font-semibold">Errore durante l'annullamento</div>
-          </div>
+            {ESITO_ANNULLO_IN_CORSO}
+          </p>
         ) : (
-          <button
-            type="button"
-            onClick={handleConfirm}
-            disabled={busy}
-            className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center gap-3 px-4"
-            style={{
-              background: t.redBg,
-              color: t.redTx,
-              border: `1px solid ${t.red}30`,
-              opacity: busy ? 0.6 : 1,
-              cursor: busy ? 'wait' : 'pointer',
-            }}
-          >
-            <IconUndo color={t.redTx} />
-            <div className="text-left">
-              <div>Annulla assunzione</div>
-              <div className="text-xs font-normal opacity-70 mt-0.5">
-                La dose tornerà in stato "prevista"
-              </div>
-            </div>
-          </button>
+          <>
+            {/* SENTINEL_RA_CONFERMO -- it changes nothing: it closes. */}
+            <button
+              type="button"
+              onClick={onClose}
+              data-tocco="chiude"
+              className="rounded-xl font-semibold px-4 flex items-center justify-center gap-2"
+              style={{
+                width: '100%',
+                minHeight: 56,
+                marginBottom: 24,
+                fontSize: 18,
+                background: t.greenBg,
+                color: t.greenTx,
+                border: `2px solid ${t.checkBd}`,
+              }}
+            >
+              <IconCheck color={t.greenTx} />
+              {FOGLIO_CONFERMO}
+            </button>
+            <button
+              type="button"
+              onClick={togli}
+              data-tocco="registra"
+              className="rounded-xl font-semibold px-4 py-2 flex items-center gap-3 text-left"
+              style={{
+                width: 'calc(100% - 96px)',
+                minHeight: 56,
+                marginRight: 96,
+                background: t.redBg,
+                color: t.redTx,
+                border: `1px solid ${t.redTx}`,
+              }}
+            >
+              <IconUndo color={t.redTx} />
+              <span>
+                <span className="block" style={{ fontSize: 18, lineHeight: 1.3 }}>{FOGLIO_TOGLI}</span>
+                <span className="block font-normal" style={{ fontSize: 16, lineHeight: 1.35 }}>
+                  {testoDoveTorna(dove)}
+                </span>
+              </span>
+            </button>
+          </>
         )}
       </div>
     </div>

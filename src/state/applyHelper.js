@@ -1,30 +1,20 @@
 // ============================================================
 // commitApplyResult — DRY optimistic-commit helper reused by all
-// 7 apply* thunks (presa, salta, sospendi, recupero, ripristina,
-// annullaUltima, annullaAssunzione). Changelog Fase 2 §13/D7 +
-// §11 AMB-5b2.A.
+// 6 apply* thunks (presa, salta, sospendi, recupero, ripristina,
+// annullaAssunzione). Changelog Fase 2 §13/D7 + §11 AMB-5b2.A.
 // ============================================================
 //
-// Flow (pushPresoKey OR neither):
+// Flow:
 //   1. snapshot plan
 //   2. pure domainCall (may throw DomainError)
-//   3. dispatch COMMIT_APPLY_RESULT { plan, prompt, pushPresoKey }
+//   3. dispatch COMMIT_APPLY_RESULT { plan, prompt }
 //   4. persist logWrites atomically via repo.upsertLogsBatch
-//   5. on fail: SET_PLAN(snapshot) + maybe DISMISS_PROMPT +
-//      maybe POP_PRESO_STACK + SET_ERROR kind=repo
+//   5. on fail: SET_PLAN(snapshot) + maybe DISMISS_PROMPT + SET_ERROR
+//      kind=repo
 //
-// Flow (popPresoKey=true, annullaUltima only):
-//   1. snapshot plan + snapshot poppedKey (last of presoStack)
-//   2. pure domainCall
-//   3. dispatch COMMIT_APPLY_RESULT { plan, prompt, pushPresoKey:null }
-//      + dispatch POP_PRESO_STACK
-//   4. persist
-//   5. on fail: SET_PLAN(snapshot) + dispatch COMMIT_APPLY_RESULT
-//      { plan:snapshot, prompt:null, pushPresoKey:poppedKey }
-//      + SET_ERROR kind=repo
-//
-// Idempotency: pushPresoKey and popPresoKey are mutually
-// exclusive. If both truthy, the helper throws synchronously.
+// The list of the prese, with its two options and their rollbacks, is gone
+// since decision 8 of 2026-12-30: a presa is undone from its own card, never as
+// "the last one".
 //
 // React 18 automatic batching collapses each dispatch cluster
 // into a single render.
@@ -52,17 +42,11 @@ import { testoAnnullamentoRifiutato } from '../utils/testi.js';
  * @property {{upsertLogsBatch: (logs: any[], op?: string|null) => Promise<any[]>}} repo
  * @property {(plan: any) => import('../domain/types.js').ApplyResult} domainCall
  *           Pure function; closes over the thunk's own args.
- * @property {string|null} [pushPresoKey]
- *           If set, push this key onto presoStack on success
- *           (and pop it on rollback). Mutually exclusive with popPresoKey.
- * @property {boolean} [popPresoKey]
- *           If true, pop the last key from presoStack on success
- *           (and re-push it on rollback). Only used by annullaUltima.
- *           Mutually exclusive with pushPresoKey.
  * @property {string|null} [op]
  *           Gesture verb (CS-4 Q-OP1=A, par.22.198-novemvicies): one of
  *           'presa', 'salta', 'sospendi', 'recupero', 'ripristina',
- *           'annullaUltima', 'annullaAssunzione'. Forwarded to
+ *           'annullaAssunzione' ('annullaUltima' stays in the vocabulary for
+ *           the elements an old queue may still hold). Forwarded to
  *           repo.upsertLogsBatch as the 2nd argument so the outbox
  *           splitter can label the queued element with the GESTURE
  *           (the delivery route is derived later, never frozen).
@@ -85,7 +69,7 @@ import { testoAnnullamentoRifiutato } from '../utils/testi.js';
  * @property {boolean} [fuoriPiano]
  *           S2b: the gesture is on a dose that left the plan (decision 14).
  *           The domain call runs on a plan of its own, so nothing here writes
- *           the plan or the stack of the prese, and nothing rolls them back.
+ *           the plan, and nothing rolls it back.
  */
 
 /**
@@ -93,18 +77,10 @@ import { testoAnnullamentoRifiutato } from '../utils/testi.js';
  * @returns {Promise<{ok: boolean}>}
  */
 export async function commitApplyResult({
-  dispatch, getState, repo, domainCall,
-  pushPresoKey = null, popPresoKey = false, op = null,
+  dispatch, getState, repo, domainCall, op = null,
   esiti = null, chiaveGesto = null,
   rendiFallimento = false, fuoriPiano = false, pianoDelGesto = null,
 }) {
-  // Guard: the two stack operations are mutually exclusive.
-  if (pushPresoKey && popPresoKey) {
-    throw new Error(
-      'commitApplyResult: pushPresoKey and popPresoKey are mutually exclusive'
-    );
-  }
-
   // s.6.261 -- LIVELLO 1 della clausola di irraggiungibilita (Q-NOVEMTRIG-1=A).
   // The gesture verb is the ONLY thing the outbox cannot derive: the delivery
   // route is derived at delivery time, but `op` must be CARRIED. A missing or
@@ -112,13 +88,12 @@ export async function commitApplyResult({
   // lost (M2 holds), yet a dose really taken waits for human hands instead of
   // being delivered.
   //
-  // ASYMMETRIC ON PURPOSE, unlike the guard just above. There the two stack
-  // keys admit no safe degradation, so it throws everywhere. Here a safe
-  // degradation EXISTS (the parking lot), so production never throws at all.
+  // It throws outside production only: here a safe degradation EXISTS (the
+  // parking lot), so production never throws at all.
   // PLACEMENT IS LOAD-BEARING: the very same check at the persist site would
   // fall inside the try/catch below, whose rollback restores the plan
-  // snapshot and re-pushes presoStack -- the card would go back to "da
-  // prendere" (M1) and a gesture already annotated would look lost (M2).
+  // snapshot -- the card would go back to "da prendere" (M1) and a gesture
+  // already annotated would look lost (M2).
   // Up here, above every dispatch, there is nothing to roll back, so outside
   // production the omission can be LOUD: an eighth gesture that forgets its
   // verb can never reach a pilot.
@@ -134,15 +109,10 @@ export async function commitApplyResult({
     );
   }
 
-  // --- Snapshots BEFORE any dispatch (rollback source of truth). ---
+  // --- Snapshot BEFORE any dispatch (rollback source of truth). ---
   // SENTINEL_S2B_FUORI_PIANO_SNAPSHOT -- a gesture out of the plan runs on its
   // own one-entry plan, never on the plan of Oggi.
   const snapshotPlan = fuoriPiano ? pianoDelGesto : getState().plan;
-  let poppedKey = null;
-  if (popPresoKey) {
-    const stack = getState().presoStack;
-    poppedKey = stack.length > 0 ? stack[stack.length - 1] : null;
-  }
 
   // 1. Pure domain call — may raise DomainError.
   let result;
@@ -187,15 +157,8 @@ export async function commitApplyResult({
   if (!fuoriPiano) {
     dispatch({
       type: 'COMMIT_APPLY_RESULT',
-      payload: {
-        plan: result.plan,
-        prompt: result.prompt,
-        pushPresoKey: popPresoKey ? null : pushPresoKey,
-      },
+      payload: { plan: result.plan, prompt: result.prompt },
     });
-    if (popPresoKey) {
-      dispatch({ type: 'POP_PRESO_STACK' });
-    }
   }
 
   // SENTINEL_S2A_IN_CORSO
@@ -209,7 +172,8 @@ export async function commitApplyResult({
     if (riga) {
       const presa = op === 'presa' && riga.stato === 'presa';
       esiti.segnaInVolo(chiaveGesto);
-      esiti.imposta([{
+      // The declared presa the dose may have goes with it (state/esiti.js).
+      esiti.apri({
         chiave: chiaveGesto,
         farmaco_id: riga.farmaco_id,
         data: riga.data,
@@ -229,9 +193,16 @@ export async function commitApplyResult({
         // S2b: the values of the dose travel with its outcome, so that a dose
         // that leaves the plan can still be registered (decision 14).
         ...valoriDellaDose(riga),
-      }]);
+      });
     }
   }
+
+  // SENTINEL_RA_SOLO_LA_DOSE_TOCCATA
+  // Rule 5 of 2026-12-30: a gesture changes the outcome of the dose it was
+  // made on and of no other, whether it goes through or not. The logWrites may
+  // name another dose -- the next one, recalculated or brought back to its
+  // hour -- and its own outcome stays there: the person has not read it.
+  const soloLaToccata = (chiave) => chiave === chiaveGesto;
 
   // 3. Persist atomically.
   try {
@@ -244,22 +215,7 @@ export async function commitApplyResult({
     // wrote nothing in the plan, so it rolls nothing back.
     if (!fuoriPiano) {
       dispatch({ type: 'SET_PLAN', payload: snapshotPlan });
-
-      if (popPresoKey) {
-        // Re-push the popped key. COMMIT_APPLY_RESULT with prompt:null
-        // and plan:snapshot also clears any prompt raised above.
-        dispatch({
-          type: 'COMMIT_APPLY_RESULT',
-          payload: {
-            plan: snapshotPlan,
-            prompt: null,
-            pushPresoKey: poppedKey,
-          },
-        });
-      } else {
-        if (result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
-        if (pushPresoKey) dispatch({ type: 'POP_PRESO_STACK' });
-      }
+      if (result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
     }
 
     // SENTINEL_S2B_RENDI_FALLIMENTO -- a step of "Correggi a presa": the
@@ -275,17 +231,17 @@ export async function commitApplyResult({
     }
 
     // SENTINEL_S2A_ESITI_SULLE_CARD
-    // S2a: a registration that did not go through is shown on its cards,
-    // dose by dose, and raises no banner. The plan went back to the snapshot
-    // above; the caller rebuilds it from the Mini (`ricostruisci`), so a dose
-    // registered before the failure shows the Mini's state again.
+    // S2a: a registration that did not go through is shown on its card, and
+    // raises no banner. The plan went back to the snapshot above; the caller
+    // rebuilds it from the Mini (`ricostruisci`), so a dose registered before
+    // the failure shows the Mini's state again.
     if (err?.code === 'REGISTRAZIONE' && scriveEsiti) {
-      esiti.rimuovi(Array.isArray(err.registrate) ? err.registrate : []);
-      esiti.imposta(Array.isArray(err.esiti) ? err.esiti : []);
+      esiti.rimuovi((Array.isArray(err.registrate) ? err.registrate : []).filter(soloLaToccata));
+      esiti.imposta((Array.isArray(err.esiti) ? err.esiti : []).filter((e) => e && soloLaToccata(e.chiave)));
       await raccogliCoda({ dispatch, repo });
       return { ok: false, code: 'REGISTRAZIONE', ricostruisci: true };
     }
-    if (scriveEsiti) esiti.rimuovi([chiaveGesto]);
+    if (scriveEsiti) esiti.lascia(chiaveGesto);
 
     dispatch({
       type: 'SET_ERROR',
@@ -299,18 +255,25 @@ export async function commitApplyResult({
     return { ok: false };
   }
 
-  // S2a: registered. No outcome stays on the doses of the gesture.
+  // S2a: registered. No outcome stays on the dose of the gesture.
   if (scriveEsiti) {
+    // SENTINEL_RA_PRESA_USCITA -- a presa of a dose that is not in the plan any
+    // more: a dose of decision 14, or midnight came while the request was on its
+    // way. The row takes the place of the outcome that goes away here, for the
+    // rules 2 and 3 of domain/postoDellaDose.js, until the log is read again.
+    const presa = result.logWrites.find((l) => l && l.stato === 'presa' && soloLaToccata(chiaveEsito(l)));
+    if (presa && !(getState().plan ?? []).some((e) => e.key === chiaveGesto)) {
+      dispatch({ type: 'PRESA_USCITA', payload: presa });
+    }
     esiti.fineVolo(chiaveGesto);
-    esiti.rimuovi((result.logWrites || []).filter(Boolean).map((l) => chiaveEsito(l)));
+    esiti.rimuovi((result.logWrites || []).filter(Boolean).map((l) => chiaveEsito(l)).filter(soloLaToccata));
   }
 
   // SENTINEL_QTIRANTE_RACCOLTA_WRITEPATH
-  // Q-RINTOCCO-3=A / Q-TIRANTE-3=A. SEATED HERE AND NOT AT :165, and the
-  // reason is this file's own clause at :90-96: the same call inside the
-  // try above would fall into a catch whose rollback restores the plan
-  // snapshot and re-pushes presoStack -- the card would go back to "da
-  // prendere" (M1) and a gesture already annotated would look lost (M2).
+  // Q-RINTOCCO-3=A / Q-TIRANTE-3=A. SEATED HERE and not inside the try above:
+  // there it would fall into a catch whose rollback restores the plan
+  // snapshot -- the card would go back to "da prendere" (M1) and a gesture
+  // already annotated would look lost (M2).
   // The rollback path needs no collection: the touch commits ledger AND
   // outbox in ONE transaction (SyncRepository :207-215), so if it aborted
   // the queue never moved.

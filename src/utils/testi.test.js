@@ -35,6 +35,16 @@ import {
   FUORI_PIANO_TITOLO,
   testoFattiFuoriPiano,
   testoAnnullamentoRifiutato,
+  PRESA_ETICHETTA,
+  PRESA_APRI,
+  FOGLIO_CONFERMO,
+  FOGLIO_TOGLI,
+  FOGLIO_CHIUDI,
+  testoDoveTorna,
+  testoDoseDelFoglio,
+  testoGiornoPresa,
+  testoVieneDopo,
+  testoToccoRipetuto,
 } from './testi.js';
 import {
   testoAvvisoIntervalloMinimo,
@@ -384,6 +394,94 @@ describe('S2b -- testi', () => {
   });
 });
 
+// ============================================================
+// Registrare e annullare una dose: i testi di F1 del 30/12, sezione 3, con la
+// modifica f e il punto b.
+// SENTINEL_RA_TESTI_SUITE
+// ============================================================
+describe('registrare e annullare -- testi', () => {
+  it('la spunta e il foglio: i due tasti, dove va la dose, la dose col suo giorno', () => {
+    expect([PRESA_ETICHETTA, PRESA_APRI, FOGLIO_CONFERMO, FOGLIO_TOGLI, FOGLIO_CHIUDI]).toEqual([
+      'Presa', 'Apri la dose presa', 'Confermo presa', 'Togli la registrazione', 'Chiudi',
+    ]);
+    expect(testoDoveTorna('da_prendere')).toBe('La dose torna da prendere.');
+    expect(testoDoveTorna('da_registrare')).toBe('La dose torna in \u00abDa registrare\u00bb, in cima a Oggi.');
+    const dose = (tipo) => testoDoseDelFoglio({ hhmm: '08:00', tipo, dateStr: '2026-12-30' });
+    expect(['oggi', 'ieri', 'domani', 'altro'].map(dose)).toEqual([
+      'Dose delle 08:00 di oggi 30/12', 'Dose delle 08:00 di ieri 30/12', 'Dose delle 08:00 di domani 30/12',
+      'Dose delle 08:00 del 30/12',
+    ]);
+    expect(testoDoseDelFoglio({ hhmm: null, tipo: 'oggi', dateStr: '2026-12-30' })).toBeNull();
+    expect(testoDoseDelFoglio({ hhmm: '08:00', tipo: 'oggi', dateStr: 'boh' })).toBeNull();
+    expect(testoGiornoPresa('2026-12-30')).toBe('30/12');
+  });
+
+  it('modifica f: la riga della card senza PRESA, col giorno solo se e un altro', () => {
+    // SENTINEL_RA_PIN_VIENE_DOPO
+    const dose = { hhmm: '08:00', tipo: 'oggi', dateStr: '2026-12-30' };
+    expect(testoVieneDopo(dose)).toBe('Viene dopo la dose delle 08:00.');
+    expect(testoVieneDopo({ ...dose, altroGiorno: true })).toBe('Viene dopo la dose delle 08:00 di oggi 30/12.');
+    expect(testoVieneDopo({ ...dose, tipo: 'altro', altroGiorno: true })).toBe('Viene dopo la dose delle 08:00 del 30/12.');
+    expect(testoVieneDopo({ ...dose, hhmm: null })).toBeNull();
+  });
+
+  it('l avviso di un tocco ripetuto dice che cosa non e successo e che cosa fare', () => {
+    expect(testoToccoRipetuto('Bisoprololo')).toBe(
+      "Tocco ripetuto: Bisoprololo non \u00e8 stato registrato. Se l'hai preso, tocca di nuovo PRESA.",
+    );
+    expect(testoToccoRipetuto(' ')).toMatch(/^Tocco ripetuto: il farmaco non/);
+  });
+
+  const annullo = (c, op = 'annullaAssunzione') => testoEsitoRegistrazione({ ...ESITO_BASE, op, presa: false, ...c });
+
+  it('punto b: gli esiti di un annullo hanno testi loro, uno per esito', () => {
+    // SENTINEL_RA_PIN_TESTI_ANNULLO
+    const ms = new Date(2026, 11, 30, 8, 1).getTime();
+    const DA_SOLO = 'lo controllo da solo appena risponde. Non serve rifarlo.';
+    const righe = [
+      [{ esito: 'in_corso' }, 'Annullamento in corso\u2026', null],
+      [{ esito: 'da_verificare', causa: 'mini', ultima_risposta_ms: ms }, 'Da verificare',
+        `Il Mini non risponde (ultima risposta alle 08:01 del 30/12). Non so se l'annullamento \u00e8 arrivato: ${DA_SOLO}`],
+      [{ esito: 'da_verificare', causa: 'mini' }, 'Da verificare',
+        `Il Mini non risponde. Non so se l'annullamento \u00e8 arrivato: ${DA_SOLO}`],
+      [{ esito: 'da_verificare', causa: 'aperta' }, 'Da verificare',
+        `Il Mini non ha ancora risposto all'annullamento. Non so se \u00e8 arrivato: ${DA_SOLO}`],
+      [{ esito: 'da_verificare', causa: 'rete' }, 'Da verificare',
+        "Il telefono sembra senza rete. Non so se l'annullamento \u00e8 arrivato al Mini: lo controllo da solo appena torna la rete. Non serve rifarlo."],
+      [{ esito: 'non_registrata', causa: 'offline' }, 'Non annullata',
+        "Il telefono \u00e8 senza rete e l'annullamento non \u00e8 partito. La presa resta registrata: se serve, rifallo quando torna la rete."],
+      [{ esito: 'non_registrata', causa: 'non_partita' }, 'Non annullata',
+        "L'annullamento non \u00e8 partito perch\u00e9 il Mini non rispondeva. La presa resta registrata."],
+      [{ esito: 'non_registrata', causa: 'mini' }, 'Non annullata',
+        "Per il Mini la presa \u00e8 ancora registrata. Se serve, rifai l'annullamento."],
+      [{ esito: 'non_registrata', causa: 'chiusa', stato_mini: 'presa' }, 'Non annullata',
+        "Per il Mini la presa \u00e8 ancora registrata. Se serve, rifai l'annullamento."],
+      [{ esito: 'rifiutata', causa: 'chiusa' }, 'Gi\u00e0 annullata',
+        'Per il Mini questa presa era gi\u00e0 stata annullata.'],
+      [{ esito: 'rifiutata', causa: 'altro' }, 'Non annullata',
+        "Il Mini non ha accettato l'annullamento. La presa resta registrata."],
+      [{ esito: 'rifiutata', causa: 'assente' }, 'Non annullata', 'Il Mini non trova questo farmaco o questa dose.'],
+      [{ esito: 'rifiutata', causa: 'accesso' }, 'Non annullata',
+        'Il Mini non riconosce pi\u00f9 questo telefono: serve un nuovo accesso.'],
+    ];
+    for (const [e, etichetta, riga] of righe) {
+      expect(annullo(e)).toEqual({ etichetta, riga });
+      // An undo of the version before, still on the phone.
+      expect(annullo(e, 'annullaUltima')).toEqual({ etichetta, riga });
+      // Never the words of a registration, false for whoever takes a presa away.
+      expect(`${etichetta} ${riga}`).not.toMatch(/registrala|Registrazione in corso|Non registrata/i);
+    }
+    expect(annullo({ esito: 'da_verificare', causa: 'mini', tailscale: true }).riga).toMatch(/Se usi Tailscale/);
+    expect(annullo({ esito: 'boh' })).toBeNull();
+  });
+
+  it('il verso che lascia fare: una presa e un ripristino tengono i testi di prima', () => {
+    for (const op of ['presa', 'ripristina', 'salta']) {
+      expect(annullo({ esito: 'in_corso' }, op).etichetta).toBe('Registrazione in corso\u2026');
+      expect(annullo({ esito: 'non_registrata', causa: 'mini' }, op).etichetta).toBe('Non registrata');
+    }
+  });
+});
 
 // ============================================================
 // Decisione 2 -- le frasi della scheda "due dosi molto vicine".

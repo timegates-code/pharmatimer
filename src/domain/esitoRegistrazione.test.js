@@ -29,6 +29,9 @@ import {
   presaAperta,
   esitoValido,
   valoriDellaDose,
+  apriEsito,
+  seguiEsito,
+  rimettiPrecedente,
 } from './esitoRegistrazione.js';
 import { buildMultiDayPlan } from './planBuilder.js';
 import { applyAssunzione, applySalto, applySospensione } from './recalc.js';
@@ -267,10 +270,70 @@ describe('la card: bloccata o no', () => {
     expect(presaAperta(null)).toBe(false);
   });
 
+  it('presaAperta vede anche la presa che un altro gesto porta con se', () => {
+    const precedente = { esito: ESITI.NON_REGISTRATA, presa: true };
+    expect(presaAperta({ esito: ESITI.IN_CORSO, presa: false, precedente })).toBe(true);
+    expect(presaAperta({ esito: ESITI.IN_CORSO, presa: false, precedente: { ...precedente, presa: false } })).toBe(false);
+  });
+
   it('esitoValido scarta i record coi buchi', () => {
     expect(esitoValido({ ...PRESA, esito: ESITI.DA_VERIFICARE })).toBe(true);
     expect(esitoValido({ ...PRESA, esito: 'registrata' })).toBe(false);
     expect(esitoValido({ ...PRESA, esito: ESITI.DA_VERIFICARE, farmaco_id: '3' })).toBe(false);
     expect(esitoValido(null)).toBe(false);
+  });
+});
+
+// ============================================================
+// Rule 5 of 2026-12-30: another gesture on the same dose carries the declared
+// presa with it, and gives it back when it fails for certain. How the thunks use
+// it is in state/actions.presaDichiarata.test.js.
+// SENTINEL_RA_PIN_PRECEDENTE
+// ============================================================
+describe('la presa dichiarata che un altro gesto sulla stessa dose porta con se', () => {
+  const dichiarata = {
+    chiave: 'k', esito: ESITI.NON_REGISTRATA, causa: CAUSE.OFFLINE, op: 'presa', presa: true,
+    ora_tocco: '2026-12-30T08:05:00', stato_mini: null, ora_mini: null, quando_ms: 1,
+  };
+  const saltata = { chiave: 'k', esito: ESITI.IN_CORSO, causa: null, op: 'salta', presa: false, ora_tocco: null, quando_ms: 2 };
+
+  it('apre portandola, solo se blocca ancora la sua card', () => {
+    expect(apriEsito(saltata, dichiarata)).toEqual({ ...saltata, precedente: dichiarata });
+    const chiusa = { ...dichiarata, causa: CAUSE.CHIUSA, stato_mini: 'presa' };
+    for (const corrente of [undefined, chiusa, { ...dichiarata, presa: false }]) {
+      expect(apriEsito(saltata, corrente)).toBe(saltata);
+    }
+  });
+
+  it('non porta una catena: la presa rifatta porta solo quella che c era', () => {
+    const rifatta = { ...dichiarata, esito: ESITI.IN_CORSO, ora_tocco: '2026-12-30T08:20:00' };
+    const { precedente } = apriEsito(saltata, { ...rifatta, precedente: dichiarata });
+    expect(precedente).toEqual(rifatta);
+  });
+
+  it('incerto la tiene; fallito per certo la rimette, col motivo nuovo e l ora di prima', () => {
+    const aperto = apriEsito(saltata, dichiarata);
+    const incerto = { ...saltata, esito: ESITI.DA_VERIFICARE, causa: CAUSE.MINI };
+    expect(seguiEsito(incerto, aperto)).toEqual({ ...incerto, precedente: dichiarata });
+    for (const esito of [ESITI.NON_REGISTRATA, ESITI.RIFIUTATA]) {
+      expect(seguiEsito({ ...saltata, esito, causa: CAUSE.ALTRO, quando_ms: 9 }, aperto)).toEqual({
+        ...dichiarata, esito, causa: CAUSE.ALTRO, quando_ms: 9,
+      });
+    }
+  });
+
+  it('una presa rifatta che non riesce e la presa dichiarata, con la sua ora; senza niente da portare il record e il suo', () => {
+    const rifatta = { ...dichiarata, ora_tocco: '2026-12-30T08:20:00' };
+    expect(seguiEsito(rifatta, { ...rifatta, esito: ESITI.IN_CORSO, precedente: dichiarata })).toEqual(rifatta);
+    expect(seguiEsito(saltata, undefined)).toBe(saltata);
+  });
+
+  it('un gesto che si ferma prima di partire la lascia com era; una trovata in corso non e piu in viaggio', () => {
+    expect(rimettiPrecedente(apriEsito(saltata, dichiarata))).toEqual(dichiarata);
+    const inCorso = { ...dichiarata, esito: ESITI.IN_CORSO, causa: null };
+    expect(rimettiPrecedente(apriEsito(saltata, inCorso))).toEqual({
+      ...inCorso, esito: ESITI.NON_REGISTRATA, causa: CAUSE.ALTRO,
+    });
+    expect(rimettiPrecedente(saltata)).toBeNull();
   });
 });

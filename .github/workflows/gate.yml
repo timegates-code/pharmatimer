@@ -25,9 +25,9 @@ jobs:
   check:
     # L etichetta fissa la release, non la build.
     runs-on: ubuntu-24.04
-    # 40 minuti dal 26/12: la corsa di da21d86 ha passato i 20 durante le
-    # mutazioni, e la macchina di GitHub cambia da una corsa all'altra.
-    timeout-minutes: 40
+    # 60 minuti dal 30/12: le mutazioni crescono a ogni sessione, e la macchina
+    # di GitHub cambia da una corsa all'altra (da21d86 aveva passato i 20).
+    timeout-minutes: 60
 
     services:
       mysql:

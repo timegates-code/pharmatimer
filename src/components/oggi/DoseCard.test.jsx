@@ -128,32 +128,110 @@ describe('DoseCard (interactive — Sessione 7b-2)', () => {
     expect(onPresa).toHaveBeenCalledWith(plan[0]);
   });
 
-  it('renders the check button as disabled when isLastPreso=false (even with onUndo)', () => {
-    const { container } = renderWithProvider(
-      <DoseCard
-        entry={plan[2]} state="presa"
-        isLastPreso={false} onUndo={() => {}}
-      />,
-      { stateOverrides: THEME_LIGHT }
-    );
-    // For a presa Card the only button in its own subtree is the check.
-    expect(within(container).getByRole('button')).toBeDisabled();
+});
+
+// ============================================================
+// Decisione 8 del 30/12: una presa si annulla in un modo solo. La spunta di una
+// qualunque dose presa apre il foglio di conferma, come il corpo della card; la
+// spunta dell'ultima, che annullava con un tocco, non c'e piu.
+// SENTINEL_RA_SPUNTA_SUITE
+// ============================================================
+
+describe('DoseCard -- la spunta di una dose presa', () => {
+  const PRESA = buildTestPlan()[2];
+  const monta = (props) => renderWithProvider(
+    <DoseCard entry={PRESA} state="presa" {...props} />,
+    { stateOverrides: THEME_LIGHT }
+  );
+
+  it('la spunta apre il foglio di conferma, e non annulla niente', () => {
+    const onUndoTap = vi.fn();
+    monta({ onUndoTap });
+    fireEvent.click(screen.getByTestId('spunta-presa'));
+    expect(onUndoTap).toHaveBeenCalledTimes(1);
+    expect(onUndoTap).toHaveBeenCalledWith(PRESA, expect.any(HTMLElement));
   });
 
-  it('enables the check button and calls onUndo with the entry when clicked (isLastPreso=true)', () => {
-    const onUndo = vi.fn();
-    const { container } = renderWithProvider(
-      <DoseCard
-        entry={plan[2]} state="presa"
-        isLastPreso={true} onUndo={onUndo}
-      />,
-      { stateOverrides: THEME_LIGHT }
-    );
-    const btn = within(container).getByRole('button');
-    expect(btn).not.toBeDisabled();
-    fireEvent.click(btn);
-    expect(onUndo).toHaveBeenCalledTimes(1);
-    expect(onUndo).toHaveBeenCalledWith(plan[2]);
+  it.each(['in_corso', 'da_verificare'])('con la registrazione %s la figura e la stessa ma non si tocca', (esito) => {
+    const onUndoTap = vi.fn();
+    monta({
+      onUndoTap,
+      esito: { chiave: PRESA.key, farmaco_id: 1, data: PRESA.dateStr, dose_numero: 3, esito, op: 'presa', presa: true },
+    });
+    const spunta = screen.getByTestId('spunta-presa');
+    expect(spunta).toHaveAttribute('aria-disabled', 'true');
+    expect(spunta).toHaveTextContent('Presa');
+    fireEvent.click(spunta);
+    expect(onUndoTap).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Apri la dose presa' })).toBeNull();
+  });
+
+  it('sotto la spunta c e la parola Presa, a 16 px, su un tasto di almeno 48', () => {
+    monta({ onUndoTap: vi.fn() });
+    const parola = within(screen.getByTestId('spunta-presa')).getByText('Presa');
+    expect(parola).toHaveStyle({ fontSize: '16px' });
+    expect(screen.getByTestId('spunta-presa')).toHaveStyle({ minWidth: '48px', minHeight: '48px' });
+  });
+
+  it('la data sotto Presa solo se la dose e stata presa in un giorno diverso da quello della card', () => {
+    const stessoGiorno = { ...PRESA, ora_effettiva: `${PRESA.dateStr}T00:05:00` };
+    const { unmount } = monta({ entry: stessoGiorno, bucketDateStr: PRESA.dateStr });
+    expect(screen.getByTestId('spunta-presa')).toHaveTextContent(/^Presa$/);
+    unmount();
+    monta({ entry: { ...PRESA, ora_effettiva: '2026-04-20T08:05:00' }, bucketDateStr: PRESA.dateStr });
+    expect(screen.getByTestId('spunta-presa')).toHaveTextContent('Presa20/04');
+  });
+
+  it('nessuna spunta lampeggia ne e tratteggiata', () => {
+    const { container } = monta({ onUndoTap: vi.fn() });
+    expect(container.innerHTML).not.toMatch(/pulse|dashed/);
+  });
+});
+
+// ============================================================
+// Decisione 7 del 30/12: PRESA sta solo sulla prima dose ancora da prendere del
+// farmaco. Su una dose che aspetta il posto di PRESA resta vuoto, ALTRO resta
+// dov'e, e una riga dice dopo quale dose viene (scelta 3 A, modifica f).
+// SENTINEL_RA_CARD_SENZA_PRESA_SUITE
+// ============================================================
+
+describe('DoseCard -- una dose senza PRESA', () => {
+  const [PREVISTA] = buildTestPlan();
+  const monta = (props) => renderWithProvider(
+    <DoseCard entry={PREVISTA} state="in_attesa" onPresa={vi.fn()} onAltro={vi.fn()} {...props} />,
+    { stateOverrides: THEME_LIGHT }
+  );
+
+  it('niente PRESA, ALTRO resta, e la riga a 16 px dice dopo quale dose viene', () => {
+    // SENTINEL_RA_PIN_CARD_SENZA_PRESA
+    const onAltro = vi.fn();
+    monta({ attesa: 'Viene dopo la dose delle 08:00.', onAltro });
+    expect(screen.queryByLabelText('Registra dose presa')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Altre opzioni'));
+    expect(onAltro).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Viene dopo la dose delle 08:00.')).toHaveStyle({ fontSize: '16px' });
+  });
+
+  it('il verso che lascia fare: senza attesa PRESA c e e la riga no', () => {
+    monta({ attesa: null });
+    expect(screen.getByLabelText('Registra dose presa')).toBeInTheDocument();
+    expect(screen.queryByTestId('riga-attesa')).toBeNull();
+  });
+
+  it('l avviso di un tocco ripetuto sta sotto PRESA, a 16 px, e non e verde (modifica h)', () => {
+    monta({ avvisoTocco: 'Tocco ripetuto: Demo Med non è stato registrato.' });
+    const avviso = screen.getByTestId('avviso-tocco');
+    expect(avviso).toHaveStyle({ fontSize: '16px' });
+    expect(avviso).toHaveAttribute('role', 'status');
+    expect(screen.getByLabelText('Registra dose presa').compareDocumentPosition(avviso))
+      .toBe(window.Node.DOCUMENT_POSITION_FOLLOWING);
+    // The light tokens of green: background and text of the toast of today.
+    expect(avviso.outerHTML).not.toMatch(/DCFCE7|14532D|rgb\(220, 252, 231\)/i);
+  });
+
+  it('l avviso non si vede senza PRESA', () => {
+    monta({ avvisoTocco: 'Tocco ripetuto: Demo Med non è stato registrato.', attesa: 'Viene dopo la dose delle 08:00.' });
+    expect(screen.queryByTestId('avviso-tocco')).toBeNull();
   });
 });
 
@@ -265,7 +343,8 @@ describe('DoseCard (interactive — Sessione 7d-2 CP5, onUndoTap wrapper)', () =
       />,
       { stateOverrides: THEME_LIGHT }
     );
-    const wrapper = within(container).getByRole('button', { name: 'Annulla dose presa' });
+    // Decision 8 of 2026-12-30: it opens the sheet, and says so.
+    const wrapper = within(container).getByRole('button', { name: 'Apri la dose presa' });
     fireEvent.click(wrapper);
     expect(onUndoTap).toHaveBeenCalledTimes(1);
     expect(onUndoTap).toHaveBeenCalledWith(plan[2], expect.any(HTMLElement));

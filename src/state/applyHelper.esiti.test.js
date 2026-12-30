@@ -32,7 +32,7 @@ function setup(repoOverrides = {}) {
     ...repoOverrides,
   };
   const esiti = creaGestoreEsiti({ dispatch, repo });
-  const getState = () => ({ plan: SNAPSHOT, presoStack: [] });
+  const getState = () => ({ plan: SNAPSHOT });
   return { dispatch, repo, esiti, getState };
 }
 
@@ -45,7 +45,6 @@ function chiama({ dispatch, repo, esiti, getState }) {
     repo,
     domainCall,
     op: 'presa',
-    pushPresoKey: CHIAVE,
     esiti,
     chiaveGesto: CHIAVE,
   });

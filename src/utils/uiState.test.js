@@ -11,7 +11,7 @@ import {
   groupEntriesByDayAndMomento,
 } from './uiState.js';
 import { getCardState as getCardStateP3, groupEntriesByDayAndMomento as groupP3, effHHMM as effHHMMP3 } from './uiState.js';
-import { statoCard } from './uiState.js';
+import { statoCard, tipoGiorno } from './uiState.js';
 
 // ============================================================
 // S2b -- the one classification of a card (statoCard).
@@ -62,7 +62,27 @@ describe('statoCard -- condizione 5, esiti e copia', () => {
   it('presa, saltata e sospesa restano quello che sono', () => {
     for (const stato of ['presa', 'saltata', 'sospesa']) {
       expect(statoCard(voce({ stato }), ctx('23:00', { copia: true }))).toBe(stato);
+      expect(statoCard(voce({ stato }), ctx('08:10', { perUnaPresa: true }))).toBe(stato);
     }
+  });
+
+  it('decisione 3 del 30/12: da registrare per un altra presa, prima di T + n; il suo esito viene prima, la copia dopo', () => {
+    // SENTINEL_RA_PIN_STATO_CARD
+    expect(statoCard(voce(), ctx('08:10', { perUnaPresa: true }))).toBe('da_registrare');
+    expect(statoCard(voce(), ctx('08:10', { perUnaPresa: true, copia: true }))).toBe('da_registrare');
+    for (const esito of ['in_corso', 'da_verificare', 'non_registrata', 'rifiutata']) {
+      expect(statoCard(voce(), ctx('08:10', { perUnaPresa: true, esito: esitoPresa(esito) }))).toBe('bloccata');
+    }
+    expect(statoCard(voce(), ctx('08:10', { perUnaPresa: false }))).toBe('prossima');
+  });
+});
+
+describe('tipoGiorno', () => {
+  it('ieri, oggi, domani, o un altro, anche a cavallo dell anno', () => {
+    const oggi = '2026-12-31';
+    expect(['2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'].map((g) => tipoGiorno(g, oggi))).toEqual([
+      'altro', 'ieri', 'oggi', 'domani', 'altro',
+    ]);
   });
 });
 

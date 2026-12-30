@@ -82,6 +82,14 @@ describe('SaltataModal', () => {
     expect(props.onSetTime).not.toHaveBeenCalled();
   });
 
+  it('punto a del 30/12: senza PRESA manca L ho presa alle, e le altre due voci restano', () => {
+    // SENTINEL_RA_PIN_SALTATA_SENZA_PRESA
+    renderModal({ senzaPresa: true });
+    expect(screen.queryByRole('button', { name: /L'ho presa alle/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /Confermo saltata/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Cambia in sospesa/i })).toBeInTheDocument();
+  });
+
   it('closes on overlay click and on close-button click; the clock names Ieri and Oggi for a dose of yesterday', () => {
     // Overlay close.
     const first = renderModal();

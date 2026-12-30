@@ -219,9 +219,78 @@ export function offreHoLetto(esito) {
   return !bloccaCard(esito);
 }
 
+/**
+ * The declared presa an outcome holds: itself when it is of a presa, else the
+ * one another gesture on the same dose carries with it (`precedente`). null
+ * when there is none.
+ */
+export function presaNellEsito(esito) {
+  if (!esito || !ESITI_NOTI.includes(esito.esito)) return null;
+  if (esito.presa === true) return esito;
+  const p = esito.precedente;
+  return p && p.presa === true && ESITI_NOTI.includes(p.esito) ? p : null;
+}
+
 /** An outcome of a presa still open: no page reminder, no worker reminder. */
 export function presaAperta(esito) {
-  return Boolean(esito) && esito.presa === true && ESITI_NOTI.includes(esito.esito);
+  return presaNellEsito(esito) !== null;
+}
+
+/* ------------------------------------------------------------
+ * A gesture on a dose with a declared presa (rule 5 of F1, 2026-12-30).
+ * SENTINEL_RA_PRECEDENTE
+ *
+ * A declared presa that blocks its card is changed only by a gesture on that
+ * same dose, and only when the gesture goes through. While the gesture is on
+ * its way, or uncertain, its record CARRIES the presa in `precedente`, stored
+ * with it: an app closed halfway finds both (M2). If the gesture fails for
+ * certain the presa comes back, with the new reason.
+ * ------------------------------------------------------------ */
+
+/** The declared presa of a dose that a new gesture must not lose, or null. */
+function presaDaPortare(esito) {
+  if (!esito || esito.presa !== true || !bloccaCard(esito)) return null;
+  const { precedente: _precedente, ...presa } = esito;
+  return presa;
+}
+
+/** The first record of a gesture, over the record the dose has now. */
+export function apriEsito(nuovo, corrente) {
+  const precedente = presaDaPortare(corrente);
+  return precedente === null ? nuovo : { ...nuovo, precedente };
+}
+
+/**
+ * The record that follows the one the dose has now. A gesture that is not a
+ * presa and failed for certain gives the dose back to the presa it carried; a
+ * new presa that failed is the declared presa now, with its own hour.
+ */
+export function seguiEsito(nuovo, corrente) {
+  const { precedente: portato, ...solo } = nuovo;
+  const precedente = portato ?? corrente?.precedente;
+  if (!precedente) return nuovo;
+  const fallito = solo.esito === ESITI.NON_REGISTRATA || solo.esito === ESITI.RIFIUTATA;
+  if (!fallito) return { ...solo, precedente };
+  if (solo.presa === true) return solo;
+  return {
+    ...precedente,
+    esito: solo.esito,
+    causa: solo.causa ?? null,
+    stato_mini: solo.stato_mini ?? null,
+    ora_mini: solo.ora_mini ?? null,
+    quando_ms: solo.quando_ms ?? null,
+  };
+}
+
+/**
+ * The record after a gesture that stopped before anything left (an error of
+ * the phone): the presa it carried, as it was, or null when it carried none. A
+ * presa found "in corso" is not on its way any more: it is "non registrata".
+ */
+export function rimettiPrecedente(corrente) {
+  const p = corrente?.precedente;
+  if (!p) return null;
+  return p.esito === ESITI.IN_CORSO ? { ...p, esito: ESITI.NON_REGISTRATA, causa: CAUSE.ALTRO } : p;
 }
 
 /**

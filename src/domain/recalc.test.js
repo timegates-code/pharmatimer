@@ -379,10 +379,12 @@ describe('T04 — applyAssunzione farmaco a intervallo (ricalcolo N+1)', () => {
 });
 
 // ============================================================
-// T05 — applyAssunzione con auto-skip di dose precedente
+// T05 — applyAssunzione non tocca le dosi prima (decisione 1 del 30/12: una
+// dose diventa saltata solo se una persona tocca Saltata). Fino al 30/12 qui
+// si pretendeva l'auto-skip.
 // ============================================================
 
-describe('T05 — applyAssunzione con auto-skip', () => {
+describe('T05 — applyAssunzione non segna saltata nessun altra dose', () => {
   let farmaco, orario1, orario2, orario3, entry1, entry2, entry3, plan;
 
   beforeEach(() => {
@@ -402,14 +404,13 @@ describe('T05 — applyAssunzione con auto-skip', () => {
     plan = [entry1, entry2, entry3];
   });
 
-  it('dovrebbe marcare dose 1 come saltata (auto-skip)', () => {
+  it('la dose 1, ancora aperta, resta com era', () => {
     const result = applyAssunzione(plan, {
       entryKey: entry2.key,
       dataEffettiva: '2026-04-16',
       oraEffettiva: '16:00',
     });
-    const d1 = result.plan.find((e) => e.key === entry1.key);
-    expect(d1.stato).toBe('saltata');
+    expect(result.plan.find((e) => e.key === entry1.key)).toBe(entry1);
   });
 
   it('dovrebbe marcare dose 2 come presa con delta 0', () => {
@@ -423,28 +424,61 @@ describe('T05 — applyAssunzione con auto-skip', () => {
     expect(d2.delta_minuti).toBe(0);
   });
 
-  it('dovrebbe ricalcolare dose 3 a 00:00 con gap=0 e dose_prec_saltata=true', () => {
+  it('scelta 1 A: la dose 3, alle 00:00 dello stesso giorno, viene prima e non si sposta', () => {
+    // By number it is the dose after the 16:00; by hour it is sixteen hours
+    // before it. Until 2026-12-30 it moved to the midnight that follows.
     const result = applyAssunzione(plan, {
       entryKey: entry2.key,
       dataEffettiva: '2026-04-16',
       oraEffettiva: '16:00',
     });
-    const d3 = result.plan.find((e) => e.key === entry3.key);
-    expect(d3.stato).toBe('ricalcolata');
-    expect(d3.ora_ricalcolata).toBe('2026-04-17T00:00');
-    expect(d3.gap_minuti).toBe(0);
-    expect(d3.dose_prec_saltata).toBe(true);
+    expect(result.plan.find((e) => e.key === entry3.key)).toBe(entry3);
   });
 
-  it('dovrebbe produrre 3 logWrites (skipped + target + N+1) e prompt=null (gap=0)', () => {
+  it('una riga sola parte per il Mini, la presa, e nessun prompt', () => {
     const result = applyAssunzione(plan, {
       entryKey: entry2.key,
       dataEffettiva: '2026-04-16',
       oraEffettiva: '16:00',
     });
-    expect(result.logWrites).toHaveLength(3);
+    expect(result.logWrites.map((l) => `${l.dose_numero}:${l.stato}`)).toEqual(['2:presa']);
     expect(result.prompt).toBeNull();
   });
+});
+
+// ============================================================
+// Decisione 1 del 30/12, causa 1 della fase 1. Registrare una dose non segna
+// saltata nessun'altra dose, ne nel piano ne in cio che parte per il Mini: coi
+// numeri in ordine di ora e no, con una dose dopo mezzanotte, toccando una
+// dose piu avanti.
+// SENTINEL_RA_PIN_NIENTE_SALTATE
+// ============================================================
+describe('registrare una dose non segna saltata nessun altra dose', () => {
+  const D = '2026-12-30';
+  const casi = [
+    ['numeri in ordine, toccando una dose piu avanti', ['08:00', '14:00', '20:00'], 3, '07:00'],
+    ['numeri in ordine, dentro T+n della prima', ['08:00', '08:30'], 2, '08:35'],
+    ['numeri non in ordine: la 2 a colazione, la 1 a cena', ['20:00', '08:00'], 2, '08:00'],
+    ['la terza dopo mezzanotte, presa alle 00:05', ['08:00', '16:00', '00:00'], 3, '00:05'],
+  ];
+
+  for (const tipo of ['fisso', 'intervallo']) {
+    it.each(casi)(`${tipo}: %s`, (_nome, ore, doseToccata, hhmm) => {
+      const farmaco = makeFarmaco({
+        tipo_frequenza: tipo, intervallo_ore: tipo === 'intervallo' ? 8 : null, dosi_giornaliere: ore.length,
+      });
+      const plan = ore.map((ora, i) => makeEntry(farmaco, makeOrario(1, i + 1), D, ora));
+      const target = plan[doseToccata - 1];
+      const { plan: dopo, logWrites } = applyAssunzione(plan, {
+        entryKey: target.key, dataEffettiva: D, oraEffettiva: hhmm,
+        adessoMs: new Date(`${D}T${hhmm}:00`).getTime(), nMin: 60,
+      });
+      expect(dopo.filter((e) => e.stato === 'saltata')).toEqual([]);
+      expect(logWrites.filter((l) => l.stato === 'saltata')).toEqual([]);
+      expect(dopo.find((e) => e.key === target.key).stato).toBe('presa');
+      expect(dopo.every((e) => e.dose_prec_saltata === false)).toBe(true);
+    });
+  }
 });
 
 // ============================================================
@@ -888,7 +922,7 @@ describe('ricalcolaPianoDaProfilo — non muta il plan originale', () => {
 // ============================================================
 
 describe('CP4 — branch coverage', () => {
-  it('autoSkip dovrebbe marcare come saltata anche dosi precedenti in stato ricalcolata', () => {
+  it('decisione 1 del 30/12: la presa delle 00:00 non cancella le dosi del giorno che comincia, nemmeno una ricalcolata', () => {
     const farmaco = makeFarmaco({
       id: 1,
       tipo_frequenza: 'intervallo',
@@ -910,16 +944,14 @@ describe('CP4 — branch coverage', () => {
     const e2 = makeEntry(farmaco, o2, '2026-04-16', '16:00');
     const e3 = makeEntry(farmaco, o3, '2026-04-16', '00:00');
     const plan = [e1, e2, e3];
-    // User takes dose 3 directly: dose 1 AND dose 2 should be auto-skipped.
+    // The 00:00 comes before both by hour: they are still to come.
     const result = applyAssunzione(plan, {
       entryKey: e3.key,
       dataEffettiva: '2026-04-16',
       oraEffettiva: '00:00',
     });
-    const d1 = result.plan.find((e) => e.key === e1.key);
-    const d2 = result.plan.find((e) => e.key === e2.key);
-    expect(d1.stato).toBe('saltata'); // era 'ricalcolata', copre il secondo ramo dell'OR
-    expect(d2.stato).toBe('saltata');
+    expect(result.plan.find((e) => e.key === e1.key)).toBe(e1);
+    expect(result.plan.find((e) => e.key === e2.key)).toBe(e2);
   });
 
   it('applyRecupero dovrebbe usare ora_ricalcolata se ora_ricalcolata_originale è null', () => {
@@ -1333,10 +1365,9 @@ describe('CP3 §6.115b — recalc cross-midnight ISO propagation (Sessione 9-A)'
     expect(updated.recupero_minuti).toBe(60);
   });
 
-  it('autoSkip: preserva ora_ricalcolata ISO cross-midnight come fatto storico su entry skipata', () => {
+  it('decisione 1 del 30/12: una dose ricalcolata oltre la mezzanotte resta com era quando se ne registra un altra', () => {
     // Scenario: dose 1 era 'ricalcolata' con ora_ricalcolata cross-midnight (2026-04-27T05:00,
-    // venuta da una catena precedente). User prende dose 2 alle 16:00 → autoSkip marca dose 1 saltata
-    // ma il fatto storico ora_ricalcolata resta nella entry skipata (e nel log).
+    // venuta da una catena precedente). La dose 2 si prende alle 16:00: la 1 deve ancora venire.
     const e1 = makeEntry(farmaco, makeOrario(1, 1), '2026-04-26', '08:00', {
       stato: 'ricalcolata',
       ora_ricalcolata: '2026-04-27T05:00',
@@ -1351,15 +1382,8 @@ describe('CP3 §6.115b — recalc cross-midnight ISO propagation (Sessione 9-A)'
       dataEffettiva: '2026-04-26',
       oraEffettiva: '16:00',
     });
-    const skippedEntry = result.plan.find((e) => e.key === e1.key);
-    expect(skippedEntry.stato).toBe('saltata');
-    expect(skippedEntry.ora_ricalcolata).toBe('2026-04-27T05:00');
-    // Il log della saltata preserva la stringa ISO cross-midnight.
-    const skippedLog = result.logWrites.find(
-      (l) => l.farmaco_id === 1 && l.dose_numero === 1 && l.data === '2026-04-26'
-    );
-    expect(skippedLog.stato).toBe('saltata');
-    expect(skippedLog.ora_ricalcolata).toBe('2026-04-27T05:00');
+    expect(result.plan.find((e) => e.key === e1.key)).toBe(e1);
+    expect(result.logWrites.map((l) => `${l.dose_numero}:${l.stato}`)).toEqual(['2:presa']);
   });
 });
 
@@ -1656,14 +1680,73 @@ describe('S2b -- la dose dopo, farmaci a intervallo', () => {
     expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
   });
 
-  it('decisione 16, il verso che lascia fare: senza protezione la dose precedente diventa saltata come prima', () => {
+  it('decisione 1 del 30/12: anche senza protezione la dose precedente resta com era', () => {
     const f3 = makeFarmaco({ tipo_frequenza: 'fisso', dosi_giornaliere: 2 });
     const d1 = makeEntry(f3, makeOrario(1, 1), D, '08:00');
     const d2 = makeEntry(f3, makeOrario(1, 2), D, '12:00');
     const { plan: dopo } = applyAssunzione([d1, d2], {
       entryKey: d2.key, dataEffettiva: D, oraEffettiva: '12:05',
     });
-    expect(dopo.find((e) => e.key === d1.key).stato).toBe('saltata');
+    expect(dopo.find((e) => e.key === d1.key)).toBe(d1);
+  });
+
+  // ----------------------------------------------------------
+  // Scelta 1 A del 30/12 (regola 4 di F1): la dose dopo si sposta solo se resta
+  // la prossima. I tre casi di F1 1.5, coi loro giorni veri attorno.
+  // SENTINEL_RA_PIN_ORDINE
+  // ----------------------------------------------------------
+  const DOMANI = '2026-12-27';
+  const giorni = (ore, dosi = ore.length) => {
+    const f = makeFarmaco({ tipo_frequenza: 'intervallo', intervallo_ore: 8, dosi_giornaliere: dosi });
+    return [D, DOMANI].flatMap((g) => ore.map((ora, i) => makeEntry(f, makeOrario(1, i + 1), g, ora)));
+  };
+  const chiave = (g, n) => `${g}-1-${n}`;
+  const registra = (plan, key, hhmm, adesso = hhmm) => applyAssunzione(plan, {
+    entryKey: key, dataEffettiva: D, oraEffettiva: hhmm, adessoMs: alle(adesso), nMin: 60,
+  });
+
+  it('scelta 1 A: con altre dosi in mezzo la dose dopo non si sposta (08:00, 16:00, 00:00, presa la 00:00)', () => {
+    const plan = giorni(['08:00', '16:00', '00:00']);
+    const { plan: dopo, logWrites } = registra(plan, chiave(D, 3), '00:05');
+    expect(dopo.filter((e) => e.stato === 'ricalcolata')).toEqual([]);
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('scelta 1 A: la dose dopo non raggiunge una dose aperta (06:00, 14:00, 22:00, la 06:00 presa alle 14:10)', () => {
+    const plan = giorni(['06:00', '14:00', '22:00']);
+    const { plan: dopo, logWrites } = registra(plan, chiave(D, 1), '14:10', '14:12');
+    expect(dopo.find((e) => e.key === chiave(D, 2)).ora_ricalcolata).toBeNull();
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('scelta 1 A: la dose dopo non scavalca una dose aperta (12:30, 20:30, 23:30, la 12:30 presa alle 16:00)', () => {
+    const plan = giorni(['12:30', '20:30', '23:30']);
+    const { plan: dopo, logWrites } = registra(plan, chiave(D, 1), '16:00');
+    expect(dopo.find((e) => e.key === chiave(D, 2)).ora_ricalcolata).toBeNull();
+    expect(logWrites.map((l) => l.stato)).toEqual(['presa']);
+  });
+
+  it('scelta 1 A, il confine: un minuto prima della dose aperta si sposta, alla stessa ora no', () => {
+    const plan = giorni(['06:00', '14:00', '22:00']);
+    const prima = registra(plan, chiave(D, 1), '13:59', '14:12').plan.find((e) => e.key === chiave(D, 2));
+    expect(prima.ora_ricalcolata).toBe(`${D}T21:59`);
+    const pari = registra(plan, chiave(D, 1), '14:00', '14:12').plan.find((e) => e.key === chiave(D, 2));
+    expect(pari.ora_ricalcolata).toBeNull();
+  });
+
+  it('scelta 1 A, il verso che lascia fare: la prossima si sposta come sempre, anche al giorno dopo', () => {
+    const plan = giorni(['08:00', '16:00', '23:30']);
+    const { plan: dopo } = registra(plan, chiave(D, 1), '08:30');
+    expect(dopo.find((e) => e.key === chiave(D, 2)).ora_ricalcolata).toBe(`${D}T16:30`);
+    const notte = registra(plan, chiave(D, 3), '23:45').plan.find((e) => e.key === chiave(DOMANI, 1));
+    expect(notte.ora_ricalcolata).toBe(`${DOMANI}T07:45`);
+  });
+
+  it('scelta 1 A: una dose chiusa oltre la prossima non la ferma, conta solo una dose aperta', () => {
+    const plan = giorni(['06:00', '14:00', '22:00']).map((e) => (
+      e.key === chiave(D, 3) ? { ...e, stato: 'saltata' } : e));
+    const { plan: dopo } = registra(plan, chiave(D, 1), '14:10', '14:12');
+    expect(dopo.find((e) => e.key === chiave(D, 2)).ora_ricalcolata).toBe(`${D}T22:10`);
   });
 
   it('decisione 16: un ricalcolo non sposta una dose dopo oltre T+n', () => {

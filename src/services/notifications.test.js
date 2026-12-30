@@ -217,7 +217,6 @@ function makeMockState({ today = '2026-04-27', plan = [], farmaci = [] } = {}) {
     profiloAttivo: null,
     profili: [],
     orari: [],
-    presoStack: [],
     error: null,
     lastBuiltForDay: today,
     prompt: null,

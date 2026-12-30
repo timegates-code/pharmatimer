@@ -35,6 +35,7 @@ import {
   N_DA_REGISTRARE_MIN,
 } from '../domain/constants.js';
 import { chiaviDaRegistrare } from '../domain/daRegistrare.js';
+import { preseDichiarate, daRegistrarePerUnaPresa } from '../domain/postoDellaDose.js';
 import { selectToday, selectProfiloById, selectEntryByKey } from './selectors.js';
 import { commitApplyResult } from './applyHelper.js';
 // SENTINEL_QTIRANTE_IMPORT_ACTIONS
@@ -80,23 +81,6 @@ function normaliseSettingsDict(raw) {
   return {};
 }
 
-/**
- * Derive an entry key from a log row's composite identity.
- *
- * The canonical formula lives in `src/domain/planBuilder.js` (see also
- * `src/domain/recalc.test.js:61` for the test-side assertion):
- *     key = `${dateStr}-${farmaco.id}-${orario.dose_numero}`
- *
- * Log rows use snake_case names (`farmaco_id`, `data`, `dose_numero`); the
- * same pair `(farmaco.id, orario.dose_numero)` is already threaded across
- * both worlds by `cambiaProfilo` when computing `logsToDelete`. Centralising
- * the translation here keeps the mapping in one obvious spot and makes the
- * eventual promotion to a shared `makeEntryKey(...)` helper a trivial move.
- */
-function logRowToEntryKey(logRow) {
-  return `${logRow.data}-${logRow.farmaco_id}-${logRow.dose_numero}`;
-}
-
 // ------------------------------------------------------------
 // Thunk factory
 // ------------------------------------------------------------
@@ -107,32 +91,6 @@ function logRowToEntryKey(logRow) {
  * mirrors the production singleton from `services/notifications.js`
  * but every method is a no-op. §6.126 (Sessione 9-B parte 2/2).
  */
-/**
- * Normalise a time-ish field to a comparable 'HH:MM' string.
- * SENTINEL_S2C1_PRESOSTACK_SORT
- *
- * The same clinical instant reaches us in three shapes depending on the
- * write path that produced the row:
- *   'HH:MM'                 domain writes (PWA local)
- *   'HH:MM:SS'              MySQL TIME through the API
- *   'YYYY-MM-DDTHH:MM:SS'   MySQL DATETIME through the API
- *
- * A raw lexicographic compare ACROSS shapes is wrong: '08:05' sorts
- * before '2026-07-23T08:05:00' because '0' < '2'. Ordering must never
- * depend on which shape a row happens to carry, so every candidate is
- * reduced to 'HH:MM' first.
- *
- * @param {unknown} value
- * @returns {string} 'HH:MM', or '' when there is nothing comparable.
- */
-function toComparableTime(value) {
-  if (typeof value !== 'string' || value.length === 0) return '';
-  const tIdx = value.indexOf('T');
-  const sepIdx = tIdx >= 0 ? tIdx : value.indexOf(' ');
-  const timePart = sepIdx >= 0 ? value.slice(sepIdx + 1) : value;
-  return timePart.slice(0, 5);
-}
-
 function defaultNoopServices() {
   return {
     notifications: {
@@ -485,6 +443,21 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // init / rebuildPlan
   // ----------------------------------------------------------
 
+  /**
+   * The log for a plan of these days, read ONE DAY EARLIER for the prese of the
+   * doses that left the plan at midnight. SENTINEL_RA_UN_GIORNO_PRIMA -- answer
+   * to the stop of 2026-12-30: the plan takes the rows of its own days only; the
+   * others serve the rules 2 and 3 of domain/postoDellaDose.js. With the Mini
+   * unreachable the same days come from the copy on the phone.
+   */
+  async function leggiRegistro(startDate, endDate) {
+    const righe = await repo.getLogByRange(addDays(startDate, -1), endDate);
+    return {
+      logAssunzioni: righe.filter((l) => l.data >= startDate),
+      preseUscite: righe.filter((l) => l.data < startDate && l.stato === 'presa'),
+    };
+  }
+
   async function init() {
     dispatch({ type: 'INIT_START' });
     try {
@@ -526,7 +499,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const today = selectToday(getState());
       const startDate = addDays(today, -PLAN_DAYS_BEFORE);
       const endDate = addDays(today, PLAN_DAYS_AFTER);
-      const logAssunzioni = await repo.getLogByRange(startDate, endDate);
+      const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
       // SENTINEL_S2B_COPIA_ALL_APERTURA
       // S2b, decision 1 and 19: the reads above may have fallen on the copy.
       // The latch and the age of the copy reach the state here, after them:
@@ -552,61 +525,8 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
           orari,
           plan,
           lastBuiltForDay: today,
+          preseUscite,
         },
-      });
-
-      // Sessione 8-pre (§6.72, supersedes §6.40): rehydrate presoStack
-      // with the keys of every 'presa' log in the window
-      // [today - PLAN_DAYS_BEFORE, ..., today]. Preserves UNDO direct
-      // affordance across cross-day reloads — a press registered
-      // yesterday must remain tappable today via UndoModal.
-      //
-      // Source optimization (§6.75): we reuse `logAssunzioni` already
-      // fetched above for buildMultiDayPlan instead of issuing a
-      // dedicated range query. `logAssunzioni` covers
-      // [today - PLAN_DAYS_BEFORE, today + PLAN_DAYS_AFTER], a strict
-      // superset of the presoStack window, so the in-memory filter
-      // below is equivalent to a dedicated query and cheaper.
-      //
-      // Filter semantics:
-      //   - stato === 'presa' (other states are irrelevant to UNDO)
-      //   - data >= startPresoDate (left bound of the window)
-      //   - data <= today (exclude any future-dated 'presa' entries
-      //     that may theoretically live in logAssunzioni via
-      //     PLAN_DAYS_AFTER; defensive guard)
-      //
-      // Sort order (par.22.198-tretriginties, Q-AUD-3 -> PC-3): the
-      // repository guarantees NO order on either branch. The API path
-      // returns arrays.flat() of a per-farmaco fan-out (farmaco-major);
-      // the mirror returns Dexie `data` index order, ties by id. Neither
-      // is chronological, so after a reload the top of presoStack was
-      // not necessarily the most recent press, and `annulla ultima`
-      // could hit a different dose than the user expects: a dose really
-      // taken would go back to "to take" (M1) and the record would
-      // diverge from the intent (M3).
-      //
-      // The stack is therefore ordered EXPLICITLY below, so the LIFO
-      // convention (top = stack.at(-1) = most recent press) holds BY
-      // CONSTRUCTION rather than by an assumption about the caller.
-      //
-      // Dispatched AFTER INIT_SUCCESS (not merged into its payload) to
-      // keep the init shape change minimal and isolate this concern
-      // in its own action. No-op if the filter result is empty.
-      const startPresoDate = addDays(today, -PLAN_DAYS_BEFORE);
-      const presaLogsInWindow = logAssunzioni
-        .filter(
-          (l) => l.stato === 'presa' && l.data >= startPresoDate && l.data <= today
-        )
-        .sort((a, b) => {
-          if (a.data !== b.data) return a.data < b.data ? -1 : 1;
-          const ta = toComparableTime(a.ora_effettiva ?? a.ora_prevista);
-          const tb = toComparableTime(b.ora_effettiva ?? b.ora_prevista);
-          if (ta !== tb) return ta < tb ? -1 : 1;
-          return (a.dose_numero ?? 0) - (b.dose_numero ?? 0);
-        });
-      dispatch({
-        type: 'SET_PRESO_STACK',
-        payload: presaLogsInWindow.map(logRowToEntryKey),
       });
 
       // §6.126 — Trigger 1 (init): reschedule notifications after a
@@ -658,7 +578,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const today = selectToday(state);
       const startDate = addDays(today, -PLAN_DAYS_BEFORE);
       const endDate = addDays(today, PLAN_DAYS_AFTER);
-      const logAssunzioni = await repo.getLogByRange(startDate, endDate);
+      const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
       raccogliStatoCopia({ dispatch, repo });
       const plan = buildMultiDayPlan({
         profilo: state.profiloAttivo,
@@ -670,7 +590,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       });
       dispatch({
         type: 'REBUILD_PLAN',
-        payload: { plan, lastBuiltForDay: today },
+        payload: { plan, lastBuiltForDay: today, preseUscite },
       });
     } catch (err) {
       dispatch({
@@ -710,23 +630,34 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
 
   // SENTINEL_S2B_CONTESTO_GESTO
   // S2b: the instant of the gesture -- the same "now" as the cards
-  // (resolveNow) -- and the doses past T + n that a gesture on another dose
-  // must not change (decision 16). The target itself is left out: a PRESA
-  // tapped while its T + n expires is registered.
+  // (resolveNow) -- and the doses that a gesture on another dose must not
+  // change: only their own gesture does. They are the doses to register, past
+  // T + n (decision 16) or because of another presa (decision 3 of
+  // 2026-12-30), and the ones with their card blocked by an outcome. The
+  // target itself is left out: a PRESA tapped while its T + n expires is
+  // registered.
   function contestoGesto(escludi) {
     const stato = getState();
     const adessoMs = resolveNow(stato).date.getTime();
-    const protette = chiaviDaRegistrare(stato.plan, adessoMs, { escludi, nMin: N_DA_REGISTRARE_MIN });
+    const nMin = N_DA_REGISTRARE_MIN;
+    const protette = chiaviDaRegistrare(stato.plan, adessoMs, { escludi, nMin });
+    // SENTINEL_RA_PROTETTE_PER_UNA_PRESA -- the presa declared on the target
+    // does not count: this gesture takes its place, and the next dose moves as
+    // if the first attempt had gone through.
+    const prese = preseDichiarate(stato.plan, esiti.tutti(), stato.preseUscite).filter((p) => p.key !== escludi);
+    for (const e of stato.plan ?? []) {
+      if (e.key !== escludi && daRegistrarePerUnaPresa(e, { prese, adessoMs, nMin })) protette.add(e.key);
+    }
     // SENTINEL_S2B_PROTETTE_INCERTE -- answer to the first closing of
-    // 2026-12-26: a dose whose own request is still uncertain (in corso or da
-    // verificare) gets no new request from another gesture -- no saltata from
-    // the autoSkip, no recalculation -- and its own registration decides.
+    // 2026-12-26, and rule 5 of 2026-12-30: a dose whose request is uncertain,
+    // or whose declared presa is not registered, gets no new request from
+    // another gesture -- no recalculation -- and its own registration decides.
     for (const [chiave, e] of Object.entries(esiti.tutti())) {
-      if (chiave !== escludi && e && (e.esito === ESITI.IN_CORSO || e.esito === ESITI.DA_VERIFICARE)) {
+      if (chiave !== escludi && bloccaCard(e)) {
         protette.add(chiave);
       }
     }
-    return { adessoMs, nMin: N_DA_REGISTRARE_MIN, protette };
+    return { adessoMs, nMin, protette };
   }
 
   async function presa(entryKey, override = undefined) {
@@ -740,7 +671,6 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const result = await applica({
       domainCall: (plan) => applyAssunzione(plan, input),
       op: 'presa',
-      pushPresoKey: entryKey,
     }, entryKey);
     maybeReschedule(getState()); // §6.126 trigger 2.1
     return result;
@@ -942,7 +872,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // Decisions 14 and 17: an outcome of a dose that left the plan -- a day
   // before yesterday, a farmaco gone -- is registered on a plan of ONE entry
   // built from the outcome, with the values of the dose it carries since its
-  // birth: no autoSkip, no recalculation, and the plan of Oggi is not touched.
+  // birth: no recalculation, and the plan of Oggi is not touched.
   // A presa goes through the road of "Correggi a presa".
   function voceDallEsito(e) {
     const stato = getState();
@@ -989,38 +919,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     return result;
   }
 
-  async function annullaUltima() {
-    const stack = getState().presoStack;
-    if (stack.length === 0) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'domain',
-          severity: 'error',
-          code: undefined,
-          message: 'Nessuna azione da annullare',
-        },
-      });
-      return { ok: false };
-    }
-    const entryKey = stack[stack.length - 1];
-    const { adessoMs, nMin } = contestoGesto(entryKey);
-    const result = await applica({
-      domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey, { adessoMs, nMin }),
-      op: 'annullaUltima',
-      popPresoKey: true,
-    }, entryKey);
-    maybeReschedule(getState()); // §6.126 trigger 2.6
-    return result;
-  }
-
   /**
-   * Undo a specific assumption identified by entryKey (Sessione 7d-2 CP4,
-   * Changelog Fase 2 §6.41 + §6.62). Unlike annullaUltima, this thunk does
-   * NOT require the target to be on top of presoStack — the UndoModal can
-   * trigger it from any Card currently in state 'presa'.
-   *
-   * On success dispatches REMOVE_PRESO_KEY to keep presoStack coherent.
+   * Undo the presa of the dose `entryKey` (Sessione 7d-2 CP4, Changelog Fase 2
+   * §6.41 + §6.62): the only way a presa is undone since decision 8 of
+   * 2026-12-30, always from the sheet of its own card. "The last presa", which
+   * picked the dose by itself and could pick the wrong one, is gone.
    *
    * Guard DOWNSTREAM_USER_EDITS (§6.61): the pure domain function throws
    * DomainError when N+1 is 'presa' or 'sospesa'. commitApplyResult maps
@@ -1033,9 +936,6 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       domainCall: (plan) => applyAnnullaAssunzione(plan, entryKey, { adessoMs, nMin }),
       op: 'annullaAssunzione',
     }, entryKey);
-    if (result.ok) {
-      dispatch({ type: 'REMOVE_PRESO_KEY', payload: entryKey });
-    }
     maybeReschedule(getState()); // §6.126 trigger 2.7
     return result;
   }
@@ -1392,7 +1292,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const today = selectToday(state);
     const startDate = addDays(today, -PLAN_DAYS_BEFORE);
     const endDate = addDays(today, PLAN_DAYS_AFTER);
-    const logAssunzioni = await repo.getLogByRange(startDate, endDate);
+    const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
     raccogliStatoCopia({ dispatch, repo });
     const plan = buildMultiDayPlan({
       profilo: targetProfilo,
@@ -1404,7 +1304,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     });
     dispatch({
       type: 'REBUILD_PLAN',
-      payload: { plan, lastBuiltForDay: today },
+      payload: { plan, lastBuiltForDay: today, preseUscite },
     });
   }
 
@@ -1692,9 +1592,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
    *      raised by init() on a profili-empty DB.
    *   2. await init(): re-reads everything from the now-empty (except
    *      Standard profilo) DB, dispatches INIT_SUCCESS with empty
-   *      farmaci/orari/plan + impostazioni={}. presoStack also cleared
-   *      via SET_PRESO_STACK with empty array (init filters by date
-   *      range; logAssunzioni is empty post-wipe).
+   *      farmaci/orari/plan + impostazioni={}.
    *   3. OnboardingGate (App.jsx) automatically reopens: it watches
    *      `selectImpostazione(state, 'onboarding_completed')`, which is
    *      now null (key absent from impostazioni_app cleared in step 1),
@@ -1803,7 +1701,6 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     sospendi,
     recupero,
     ripristina,
-    annullaUltima,
     annullaAssunzione,
     cambiaProfilo,
     dismissPrompt,

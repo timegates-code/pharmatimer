@@ -102,6 +102,17 @@ describe('AltroModal', () => {
     expect(giorni.every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true);
   });
 
+  it('decisione 7 del 30/12: senza PRESA restano Saltata e Sospesa; Registra con l ora si apre lo stesso', () => {
+    // SENTINEL_RA_PIN_ALTRO_SENZA_PRESA
+    const primo = renderModal({ senzaPresa: true });
+    expect(screen.getByRole('button', { name: /^Saltata/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Sospesa/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /L.ho presa alle/i })).toBeNull();
+    primo.unmount();
+    renderModal({ senzaPresa: true, soloOra: true });
+    expect(screen.getByTestId('orologio-presa')).toBeInTheDocument();
+  });
+
   it('la riga sotto la dose dice l ora ricalcolata in HH:MM, mai l ISO', () => {
     const ricalcolata = { ...PENDING_ENTRY, ora_ricalcolata: '2026-04-19T16:30', stato: 'ricalcolata' };
     renderModal({ entry: ricalcolata });

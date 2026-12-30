@@ -6,8 +6,6 @@
 // Sessione 7b-1 (AMB-7b.F): `selectCountersForDay` computes the header
 // counters for a given day with TOLLERANZA_MIN-aware "in ritardo" logic
 // (Changelog §6.9 bugfix versus the mockup's `diff < 0`).
-// Sessione 7b-2 (AMB-7b-2.A): `selectUltimaPresa` surfaces the top of
-// `state.presoStack` for the UNDO-eligibility check in OggiView.
 // Sessione 7c-1 (AMB-7c-1.J): `selectEntryByKey` added as a pure lookup
 // helper. Preparatory for 7c-2 auto-prompt hydration, but also useful
 // to modals that need fresh entry data post-dispatch. Not used by the
@@ -33,6 +31,12 @@
 
 import { resolveNow } from '../utils/now.js';
 import { istanteDose } from '../domain/promemoria.js';
+import { applyAnnullaAssunzione } from '../domain/recalc.js';
+import {
+  preseDichiarate,
+  daRegistrarePerUnaPresa,
+  chiTieneIlPosto,
+} from '../domain/postoDellaDose.js';
 import {
   groupEntriesByDayAndMomento,
   formatDateLabel,
@@ -71,13 +75,23 @@ function effOrNull(e) {
 /**
  * S2b: the classification of the cards (utils/uiState.js statoCard) for every
  * entry of the state at `now`, with the outcome and the copy of the state.
+ * Decision 3 of 2026-12-30: the declared prese come from the WHOLE plan, and
+ * from the doses that left it, whatever `entries` is asked for: a presa of
+ * yesterday's dose counts for today's. SENTINEL_RA_CLASSIFICA
  */
 function classifica(state, risolto, entries) {
   const adessoMs = risolto.date.getTime();
   const copia = state.senzaCollegamento === true;
+  const prese = preseDichiarate(state.plan, state.esiti ?? {}, state.preseUscite);
   return entries.map((e) => ({
     entry: e,
-    stato: statoCard(e, { now: risolto, adessoMs, esito: state.esiti?.[e.key] ?? null, copia }),
+    stato: statoCard(e, {
+      now: risolto,
+      adessoMs,
+      esito: state.esiti?.[e.key] ?? null,
+      copia,
+      perUnaPresa: daRegistrarePerUnaPresa(e, { prese, adessoMs }),
+    }),
   }));
 }
 
@@ -350,24 +364,62 @@ export function selectEsitiFuoriPiano(state) {
 }
 
 /**
- * Return the top of `state.presoStack` (most recent 'presa' eligible for
- * UNDO), or null if the stack is empty.
- *
- * Pure: no dependency on resolveNow / clock. The selector is consumed by
- * OggiView (7b-2) to compute `isLastPreso` for each DoseCard: the one
- * whose `entry.key` matches this return value is the only Card whose
- * check ✓ button is interactive. All others render the non-pulsing,
- * non-clickable check variant.
- *
- * AMB-7b-2.A / Changelog §11.
- *
+ * The state of every card of the plan, keyed by dose: the one classification
+ * (utils/uiState.js statoCard) that Oggi draws and that the counters and the
+ * scroll anchor read.
  * @param {import('./reducer.js').AppState} state
- * @returns {string | null}
+ * @param {Date} [now]
+ * @returns {Map<string, string>}
  */
-export function selectUltimaPresa(state) {
-  const stack = state.presoStack;
-  if (!stack || stack.length === 0) return null;
-  return stack[stack.length - 1];
+export function selectStatiCard(state, now = new Date()) {
+  const risolto = resolveNow(state, now);
+  return new Map(classifica(state, risolto, state.plan ?? []).map(x => [x.entry.key, x.stato]));
+}
+
+/**
+ * Decision 7 of 2026-12-30: the doses still to come that have no PRESA, and no
+ * "L'ho presa alle...", because a dose of the same farmaco comes first; each
+ * with the dose it comes after (domain/postoDellaDose.js chiTieneIlPosto).
+ * SENTINEL_RA_CHI_ASPETTA
+ * @param {import('./reducer.js').AppState} state
+ * @param {Date} [now]
+ * @returns {Map<string, import('../domain/types.js').PlanEntry>}
+ */
+export function selectDosiCheAspettano(state, now = new Date()) {
+  const adessoMs = resolveNow(state, now).date.getTime();
+  const plan = state.plan ?? [];
+  const aspettano = new Map();
+  for (const e of plan) {
+    const prima = chiTieneIlPosto(e, { plan, esiti: state.esiti ?? {}, adessoMs });
+    if (prima !== null) aspettano.set(e.key, prima);
+  }
+  return aspettano;
+}
+
+/**
+ * Where the dose goes when its presa is undone now: 'da_registrare' or
+ * 'da_prendere'. The sheet of a dose taken says it before the tap (F1 3.2 of
+ * 2026-12-30). It is the classification of the plan as the undo leaves it, so
+ * the answer is the one the card gives a moment later.
+ * SENTINEL_RA_DOVE_TORNA
+ * @param {import('./reducer.js').AppState} state
+ * @param {string} entryKey
+ * @param {Date} [now]
+ * @returns {'da_registrare'|'da_prendere'}
+ */
+export function selectDoveTorna(state, entryKey, now = new Date()) {
+  let plan;
+  try {
+    ({ plan } = applyAnnullaAssunzione(state.plan ?? [], entryKey));
+  } catch {
+    // An undo refused at the tap: only the dose itself, reopened.
+    plan = (state.plan ?? []).map(e => (
+      e.key === entryKey ? { ...e, stato: e.ora_ricalcolata ? 'ricalcolata' : 'prevista', ora_effettiva: null } : e
+    ));
+  }
+  const { [entryKey]: _suo, ...esiti } = state.esiti ?? {};
+  const stato = selectStatiCard({ ...state, plan, esiti }, now).get(entryKey);
+  return stato === 'da_registrare' ? 'da_registrare' : 'da_prendere';
 }
 
 /**

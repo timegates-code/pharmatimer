@@ -79,13 +79,24 @@ describe('i thunk e la condizione 5', () => {
     expect(righe.map((l) => `${l.dose_numero}:${l.stato}`)).toEqual(['2:presa']);
   });
 
+  it('decisione 16 nel thunk: la presa di un altra dose non ricalcola una dose oltre T + n', async () => {
+    // The instant of the gesture and the doses not to touch reach the domain
+    // together: without them the 16:00, past T + n, would move to 01:20.
+    const d1 = voce(INTERVALLO, 1, '08:00');
+    const d2 = voce(INTERVALLO, 2, '16:00');
+    const { actions, repo } = banco({ plan: [d1, d2], simulatedNow: '17:30' });
+    await actions.presa(d1.key, { oraEffettiva: '17:20' });
+    const [righe] = repo.upsertLogsBatch.mock.calls[0];
+    expect(righe.map((l) => `${l.dose_numero}:${l.stato}`)).toEqual(['1:presa']);
+  });
+
   it('punto 2 nel thunk: l annullamento che toglierebbe PRESA alla dose dopo si rifiuta, col quando', async () => {
     // SENTINEL_S2B_PIN_THUNK_ANNULLA
     const d1 = voce(INTERVALLO, 1, '08:00', { stato: 'presa', ora_effettiva: `${OGGI}T10:00:00`, delta_minuti: 120 });
     const d2 = voce(INTERVALLO, 2, '16:00', {
       stato: 'ricalcolata', ora_ricalcolata: `${OGGI}T18:00`, ora_ricalcolata_originale: `${OGGI}T18:00`,
     });
-    const { actions, repo, dispatched } = banco({ plan: [d1, d2], presoStack: [d1.key], simulatedNow: '17:30' });
+    const { actions, repo, dispatched } = banco({ plan: [d1, d2], simulatedNow: '17:30' });
     const r = await actions.annullaAssunzione(d1.key);
     expect(r.ok).toBe(false);
     expect(r.code).toBe('ANNULLAMENTO_DOSE_SUCCESSIVA');
@@ -275,12 +286,14 @@ describe('una dose con la sua richiesta ancora incerta', () => {
     expect(righeDi(repo)).toEqual(['1:presa']);
   });
 
-  it('il verso che lascia fare: senza una richiesta incerta la dose prima si segna saltata, e la dopo si ricalcola', async () => {
+  it('il verso che lascia fare: senza una richiesta incerta la dose dopo si ricalcola', async () => {
+    // Until 2026-12-30 the dose before was marked saltata too: decision 1 of
+    // that day, only the person's tap on Saltata marks it.
     const f1 = voce(FISSO, 1, '08:00');
     const f2 = voce(FISSO, 2, '12:00');
     const fisso = await apriCon([f1, f2], {}, '08:30');
     await fisso.actions.presa(f2.key);
-    expect(righeDi(fisso.repo)).toEqual(['1:saltata', '2:presa']);
+    expect(righeDi(fisso.repo)).toEqual(['2:presa']);
 
     const i1 = voce(INTERVALLO, 1, '08:00');
     const i2 = voce(INTERVALLO, 2, '16:00');

@@ -15,7 +15,7 @@
 // NEVER throws.
 // ============================================================
 
-import { esitoValido } from '../domain/esitoRegistrazione.js';
+import { esitoValido, apriEsito, seguiEsito, rimettiPrecedente } from '../domain/esitoRegistrazione.js';
 
 /**
  * @param {{dispatch: Function, repo: object}} deps
@@ -58,13 +58,26 @@ export function creaGestoreEsiti({ dispatch, repo }) {
       correnti = validi;
       pubblica();
     },
-    /** Set or replace the records of some doses. */
+    /**
+     * The first record of a gesture on a dose. SENTINEL_RA_APRI -- when the
+     * dose has a declared presa the record carries it (domain/
+     * esitoRegistrazione.js, rule 5 of 2026-12-30).
+     */
+    apri(e) {
+      if (!esitoValido(e)) return;
+      correnti = { ...correnti, [e.chiave]: apriEsito(e, correnti[e.chiave]) };
+      pubblica();
+    },
+    /**
+     * Set or replace the records of some doses: what comes next for each. A
+     * gesture that failed for certain gives back the presa it carried.
+     */
     imposta(lista) {
       const nuovi = { ...correnti };
       let cambiato = false;
       for (const e of lista || []) {
         if (esitoValido(e)) {
-          nuovi[e.chiave] = e;
+          nuovi[e.chiave] = seguiEsito(e, nuovi[e.chiave]);
           cambiato = true;
         }
       }
@@ -87,6 +100,19 @@ export function creaGestoreEsiti({ dispatch, repo }) {
         correnti = nuovi;
         pubblica();
       }
+    },
+    /**
+     * A gesture stopped before anything left: its record goes away, and the
+     * declared presa it carried is there again as it was.
+     */
+    lascia(chiave) {
+      const presa = rimettiPrecedente(correnti[chiave]);
+      if (presa === null) {
+        this.rimuovi([chiave]);
+        return;
+      }
+      correnti = { ...correnti, [chiave]: presa };
+      pubblica();
     },
     /** Replace everything (the reset of the data). */
     sostituisci(mappa) {

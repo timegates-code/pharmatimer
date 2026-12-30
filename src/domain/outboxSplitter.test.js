@@ -8,8 +8,8 @@
 // per rendere gli elementi deterministici.
 //
 // Il pin centrale e il finding #17 (par.22.198-septvicies): il batch
-// a 3+ righe [saltata..., presa, ricalcolata], producibile dal
-// dominio con autoSkip su farmaco a intervallo, oggi viaggia come N
+// a 3+ righe [saltata..., presa, ricalcolata], che il dominio produceva
+// fino al 2026-12-30 su farmaco a intervallo, viaggiava come N
 // POST sequenziali con la riga `ricalcolata` instradata su /log/undo
 // (rischio M1). Lo splitter lo spezza in saltate singole PIU una
 // coppia di ESATTAMENTE 2 righe, che supera il predicato atomico di

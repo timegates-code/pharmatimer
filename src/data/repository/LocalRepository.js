@@ -292,9 +292,8 @@ export class LocalRepository {
     // singular naming D-R2 to match getLogByData / getLogByRange /
     // getLogByFarmacoData family).
     //
-    // Primary consumer: actions.init() populates state.presoStack with the
-    // keys of all logs in stato='presa' for the current dateStr, so that
-    // a page reload preserves the UNDO direct window (§6.40).
+    // Its consumer, the list of the prese for the undo of "the last one", is
+    // gone (first §6.75, then decision 8 of 2026-12-30): no production caller.
     //
     // Strategy: leverage the "data" single-column index (cheap range
     // lookup), then filter and sort JS-side. A compound [data+stato]

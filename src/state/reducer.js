@@ -42,7 +42,6 @@
  * @property {import('../domain/types.js').OrarioBase[]} orari
  * @property {import('../domain/types.js').Plan} plan
  * @property {import('../domain/types.js').AutoPrompt|null} prompt
- * @property {string[]} presoStack            Entry keys of recent 'presa' actions, for UNDO.
  * @property {AppError|null} error
  * @property {string|null} simulatedNow       'HH:MM' in DEV, null in prod.
  * @property {string|null} lastBuiltForDay    'YYYY-MM-DD' — latest day the plan was built for.
@@ -62,6 +61,11 @@
  *   queue, `null` until read.
  * @property {number|null} etaCopia  S2b -- epoch ms of the last read of the
  *   Mini that refreshed the local copy, `null` until known.
+ * @property {object[]} preseUscite  The rows of the registered prese of the
+ *   doses that are not in the plan any more: the day before it begins, read
+ *   with it, and the ones registered since. Only for the rules 2 and 3 of
+ *   domain/postoDellaDose.js: never shown, counted or stored (answer to the
+ *   stop of 2026-12-30).
  */
 
 /** @type {AppState} */
@@ -74,7 +78,6 @@ export const initialState = {
   orari: [],
   plan: [],
   prompt: null,
-  presoStack: [],
   error: null,
   simulatedNow: null,
   lastBuiltForDay: null,
@@ -99,6 +102,8 @@ export const initialState = {
   rimaste: null,
   // SENTINEL_S2B_SLICE
   etaCopia: null,
+  // SENTINEL_RA_SLICE
+  preseUscite: [],
   // The reminder channel ad app chiusa (client of branch A, step 2). `null`
   // until the first measure, like `coda`: in local mode it stays `null`,
   // because there the channel does not exist. `iscrizione` and
@@ -123,7 +128,7 @@ export function reducer(state, action) {
       const {
         profili, profiloAttivo,
         farmaci, orari, plan, lastBuiltForDay,
-        impostazioni,
+        impostazioni, preseUscite,
       } = action.payload;
       return {
         ...state,
@@ -136,6 +141,7 @@ export function reducer(state, action) {
         orari,
         plan,
         lastBuiltForDay,
+        preseUscite: preseUscite ?? [],
       };
     }
 
@@ -152,21 +158,17 @@ export function reducer(state, action) {
       return { ...state, ...action.payload };
 
     case 'COMMIT_APPLY_RESULT': {
-      const { plan, prompt, pushPresoKey } = action.payload;
-      const presoStack = pushPresoKey
-        ? [...state.presoStack, pushPresoKey]
-        : state.presoStack;
+      const { plan, prompt } = action.payload;
       return {
         ...state,
         plan,
         prompt: prompt ?? null,
-        presoStack,
       };
     }
 
     case 'APPLY_CAMBIO_PROFILO': {
       const { profiloAttivo, profili, plan, lastBuiltForDay } = action.payload;
-      // Cambio profilo invalidates UNDO window and any open prompt.
+      // Cambio profilo invalidates any open prompt.
       return {
         ...state,
         profiloAttivo,
@@ -174,7 +176,6 @@ export function reducer(state, action) {
         plan,
         lastBuiltForDay,
         prompt: null,
-        presoStack: [],
       };
     }
 
@@ -183,30 +184,17 @@ export function reducer(state, action) {
       return { ...state, plan: action.payload };
 
     case 'REBUILD_PLAN': {
-      const { plan, lastBuiltForDay } = action.payload;
-      return { ...state, plan, lastBuiltForDay };
+      const { plan, lastBuiltForDay, preseUscite } = action.payload;
+      return { ...state, plan, lastBuiltForDay, preseUscite: preseUscite ?? [] };
     }
+
+    // A presa registered just now for a dose that is not in the plan any more:
+    // it counts until the log is read again (state/applyHelper.js).
+    case 'PRESA_USCITA':
+      return { ...state, preseUscite: [action.payload, ...state.preseUscite] };
 
     case 'DISMISS_PROMPT':
       return { ...state, prompt: null };
-
-    // Rehydrate presoStack from today's 'presa' logs at init time (Sessione 7d-2 CP3, Changelog Fase 2 §6.40 / AMB-7d-2.C).
-    // Payload: string[] — entry keys in ASC order by ora_effettiva.
-    case 'SET_PRESO_STACK':
-      return { ...state, presoStack: action.payload };
-
-    case 'POP_PRESO_STACK':
-      if (state.presoStack.length === 0) return state;
-      return { ...state, presoStack: state.presoStack.slice(0, -1) };
-
-    // Remove a specific key from presoStack (Sessione 7d-2 CP4, §6.62).
-    // Used by the annullaAssunzione thunk to keep stack coherence when
-    // an individual (non-top) presa is undone. No-op if the key is absent.
-    case 'REMOVE_PRESO_KEY':
-      return {
-        ...state,
-        presoStack: state.presoStack.filter((k) => k !== action.payload),
-      };
 
     // --- Config edits (farmaci / orari) ---------------------
     // SET_NOME_UTENTE was removed in Sessione 8a CP4 (§6.77). The nome is

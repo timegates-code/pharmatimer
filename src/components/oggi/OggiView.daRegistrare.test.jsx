@@ -88,6 +88,46 @@ describe('OggiView -- da registrare', () => {
     expect(dismissPrompt).toHaveBeenCalled();
   });
 
+  it('ne su una dose da registrare per un altra presa, prima di T + n (decisione 3 del 30/12)', () => {
+    // SENTINEL_RA_PIN_RECUPERO_PER_UNA_PRESA
+    const oggi = oggiStr();
+    const [prima, seconda] = buildTestPlan({ dateStr: oggi });
+    const presa = {
+      ...seconda, ora_prevista: '08:10', ora_ricalcolata: null, stato: 'presa', ora_effettiva: `${oggi}T08:12:00`,
+    };
+    const dismissPrompt = vi.fn();
+    monta(
+      { plan: [prima, presa], simulatedNow: '08:30', prompt: { kind: 'gap_recovery', entryKey: prima.key } },
+      { dismissPrompt },
+    );
+    expect(screen.queryByTestId('recupero-modal')).toBeNull();
+    expect(dismissPrompt).toHaveBeenCalled();
+  });
+
+  it('ne su una dose con la card bloccata da un esito, anche oltre T + n', () => {
+    // SENTINEL_RA_PIN_RECUPERO_BLOCCATA
+    const oggi = oggiStr();
+    const plan = buildTestPlan({ dateStr: oggi });
+    const { key } = plan[0];
+    const dismissPrompt = vi.fn();
+    monta(
+      {
+        plan,
+        simulatedNow: '11:00',
+        prompt: { kind: 'gap_recovery', entryKey: key },
+        esiti: {
+          [key]: {
+            chiave: key, farmaco_id: 1, data: oggi, dose_numero: 1, esito: 'da_verificare', causa: 'mini', op: 'presa',
+            presa: true, ora_tocco: `${oggi}T08:05:00`, inviata_ms: 1, bersaglio: { stato: 'presa' },
+          },
+        },
+      },
+      { dismissPrompt },
+    );
+    expect(screen.queryByTestId('recupero-modal')).toBeNull();
+    expect(dismissPrompt).toHaveBeenCalled();
+  });
+
   it('Registra apre le tre scelte, e L ho presa alle si apre senza giorno e senza ora', () => {
     const oggi = oggiStr();
     const plan = buildTestPlan({ dateStr: oggi });

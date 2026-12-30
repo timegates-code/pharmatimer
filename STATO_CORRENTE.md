@@ -3,11 +3,10 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- D1, il deploy di S2a, S2b e del fermo visibile
-2026-12-28: `d1506fe` sul Mini alle 21:55 con `pt-d1.sh`: tutto torna, prese
-uguali, nessun ritorno. Telefono 22:28-23:33 senza salvare: client nuovo
-subito; tornano i punti 1-3 e 6, il 4 a meta, 5 e 7 non fatti. Decisioni del
-28/12: voce 11 punto 6, voce 12, CLAUDE.md 7. Prossimo scope: il recupero.
+## Ultima sessione -- pt-difetti1, registrare e annullare una dose
+2026-12-30: voce 13 della coda, chiusa; niente deploy, sul Mini resta `d1506fe`.
+Piano, decisioni e fermate: `~/pt-uscite/pt-f1-difetti1.md` e
+`pt-fermata-difetti1.md`. Prossimo scope: la voce 14.
 
 ## In esercizio
 - 28/12, 21:55: `d1506fe`, bundle `index-B6Jklqbw`. Ritorno, se servisse:
@@ -22,12 +21,18 @@ subito; tornano i punti 1-3 e 6, il 4 a meta, 5 e 7 non fatti. Decisioni del
   `predeploy-formato-20261107`, `predeploy-minimo-20261113`.
 
 ## Coda di rimedio
-Si esegue, non si rimisura. Ordinata per rischio clinico.
+Si esegue, non si rimisura. Ordinata per rischio clinico. Le 14-17, prima delle
+prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
 2. [aperta] **Ricalcolo D+1 rifiutato: il riallineamento riporta la D+1
    all'ora prevista, sotto il minimo** (M1). Sonda del 2026-09-29: 390 minuti
    reali dalla presa contro 450, e col canale anche ad app chiusa. Oggi
    irraggiungibile: **va chiuso prima che entri un farmaco a intervallo con
    un minimo.** Rimedio non deciso; la sonda diventa un pin, rosso prima.
+14. [aperta] **Farmaci e orari**: cause 4, 7 e 14.
+15. [aperta] **Quello che si vede e vero**: cause 5, 6 e 10.
+16. [aperta] **Il calcolo delle ore**: cause 8, 9, 15, 16, 17 e resto della 1.
+    Prima del primo farmaco a intervallo: fino ad allora nessuno vero.
+17. [aperta] **Telefono e Mini**: cause 12 e 13.
 9. [aperta] **La dose che varia** (decisione 24 del 26/12): farmaci come il
    Cumadin cambiano dose per la dieta o per il medico. L'app mostra la dose da
    prendere e la cambia con una funzione semplice; il cambio vale dalla presa
@@ -37,19 +42,14 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
 10. [aperta] **n provvisorio: 60 minuti, uno per tutti i farmaci** (decisione
     15, `N_DA_REGISTRARE_MIN`). Prima delle prese vere lo sostituisce quello
     del medico o del farmacista, farmaco per farmaco.
-11. [aperta] **Prima delle prese vere** (decisione 6 del 27/12), rilievi di
-    `~/pt-uscite/pt-riepilogo-s2b.md` sez. 3: 1) l'autoSkip toglie una presa
-    "non registrata" dentro T+n (M2, M3); 2) "L'hai gia presa?"; 3) profilo
-    o orario cambiati rimettono da prendere oltre T+n; 5) a intervallo, dopo
-    un'incertezza il ricalcolo non si rifa; 9) il bip tace sulle ricalcolate.
-    Punto 6, del 28/12: "Da registrare" divisa per giorno, col giorno fermo
-    in alto e nel foglio "Registra"; fino ad allora li niente prese vere.
+11. [aperta] **Prima delle prese vere** (decisione 6 del 27/12): i punti 2, 3,
+    5 e 9 di `~/pt-uscite/pt-riepilogo-s2b.md` sez. 3, l'1 e chiuso il 30/12;
+    e "Da registrare" divisa per giorno, col giorno fermo in alto e nel foglio
+    "Registra" (punto 6, 28/12): fino ad allora li niente prese vere.
 12. [aperta] **La UI si ridefinisce dai requisiti gia scritti per anziani e
     caregiver** (decisioni 2-3 del 28/12): recupero, ricerca, confronto,
-    specifiche, codice. Il recupero, sola lettura su tutto il progetto, dice
-    di ogni requisito se c'e, e a meta, manca o e superato: e il prossimo scope.
-    Sedi: Spec 14.5 :1189-1195, 3.9-3.10 :287-315, 11.6 :834-868, 4.8 :472;
-    Changelog Fase 3 :9504, :10860, :10943, :11117. Vincolo in CLAUDE.md 7.
+    specifiche, codice. Sedi: Spec 14.5, 3.9-3.10, 11.6 e 4.8; Changelog Fase 3
+    :9504, :10860, :10943, :11117. Vincolo in CLAUDE.md 7.
 3. [aperta] **targa annidata nel batch, forma (a) decisa** (M3). Meccanico e
    wire-neutro: `client_op_id` opzionale e ignorato nel modello del ricalcolo,
    e R4 di `ApiRepository.contratto.test.js` perde `it.fails`.
@@ -71,8 +71,8 @@ Si esegue, non si rimisura. Ordinata per rischio clinico.
   nomina sedi diverse da quelle della propria sorgente. Rilievo di MISURA.
 
 ### Minori, aperti e non urgenti
-- [aperta] **Il gate vicino ai 600 s di un comando di Claude Code** (dec. 4
-  del 14/11): Studio 529 s il 26/12, mutazioni 551-901 s; limite CI 40 min.
+- [aperta] **Il gate vicino al suo limite** (dec. 4 del 14/11): Studio 558 s il
+  30/12 su 1200 di un comando; in CI 60 min, mutazioni 551-901 s il 26/12.
 - [aperta] `/api/health` dice `"version":"0.1.0"` a `0.7.7`: cablato nel router.
 - [aperta] Tre riaperture della PWA non hanno raggiunto il Mini, la quarta si.
   Se ricapita: `api.out.log` e un curl dallo Studio.

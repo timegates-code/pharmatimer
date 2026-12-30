@@ -51,7 +51,12 @@ const LABEL_ID = 'saltata-modal-title';
  *   onClose: () => void,
  *   triggerRef?: { current: HTMLElement | null } | null,
  *   adesso?: () => Date,
+ *   senzaPresa?: boolean,
  * }} props
+ *
+ * Decision 7 of 2026-12-30 and point a of the answer to F1: `senzaPresa` leaves
+ * "L'ho presa alle..." out, for a dose still to come while a dose of the same
+ * farmaco comes first.
  *
  * S2b, decision 22: "L'ho presa alle..." -- the path the decision calls
  * "Correggi a presa", label kept (T10 A) -- opens the one clock, with nothing
@@ -66,6 +71,7 @@ export function SaltataModal({
   onClose,
   triggerRef = null,
   adesso = undefined,
+  senzaPresa = false,
 }) {
   const { tokens: t } = useTheme();
   const [mode, setMode] = useState('choose');
@@ -83,6 +89,7 @@ export function SaltataModal({
   return (
     <div
       data-testid="saltata-modal"
+      data-tocco-dose={entry.key}
       className="fixed inset-0 z-50 flex items-end justify-center"
       style={{ background: t.modalOverlay }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
@@ -127,6 +134,7 @@ export function SaltataModal({
             <button
               type="button"
               onClick={() => { onCambiaInSospesa(entry); onClose(); }}
+              data-tocco="registra"
               className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center justify-center gap-2"
               style={{ background: t.sospesaBg, color: t.sospesaTx, border: `1px solid ${t.sospesaBd}` }}
             >
@@ -134,15 +142,18 @@ export function SaltataModal({
               Cambia in sospesa
             </button>
 
-            <button
-              type="button"
-              onClick={() => setMode('timepick')}
-              className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center justify-center gap-2"
-              style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
-            >
-              <IconClock color={t.blueTx} />
-              L'ho presa alle...
-            </button>
+            {/* SENTINEL_RA_SALTATA_SENZA_PRESA */}
+            {!senzaPresa && (
+              <button
+                type="button"
+                onClick={() => setMode('timepick')}
+                className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center justify-center gap-2"
+                style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
+              >
+                <IconClock color={t.blueTx} />
+                L'ho presa alle...
+              </button>
+            )}
           </div>
         ) : (
           <OrologioPresa

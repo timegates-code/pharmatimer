@@ -53,17 +53,19 @@ import {
 } from './orarioResolver.js';
 import { istanteDose } from './promemoria.js';
 import { ricalcoloAmmesso, annullamentoAmmesso } from './daRegistrare.js';
+import { restaLaProssima } from './postoDellaDose.js';
 
 // ============================================================
 // INTERNAL HELPERS (not exported)
 // ============================================================
 
 /**
- * S2b, decision 16: the doses past T + n that a gesture on ANOTHER dose must
- * not change -- neither marked saltata nor recalculated nor patched. The
- * caller passes them (a Set or an array of keys); the target of the gesture
- * is never among them: T + n changes what the app proposes, never what it
- * accepts. Absent: no dose is protected, as before.
+ * S2b, decision 16: the doses a gesture on ANOTHER dose must not change --
+ * neither recalculated nor patched: past T + n, to register because of another
+ * presa, or with an outcome that blocks their card (state/actions.js
+ * contestoGesto). The caller passes them (a Set or an array of keys); the
+ * target of the gesture is never among them: those rules change what the app
+ * proposes, never what it accepts. Absent: no dose is protected, as before.
  * SENTINEL_S2B_PROTETTE
  * @param {Set<string>|string[]|null|undefined} valore
  * @param {string} escludi the key of the target
@@ -317,61 +319,21 @@ export function applySalto(plan, entryKey, opzioni = {}) {
 }
 
 // ============================================================
-// CP2 — autoSkip helper, applyAssunzione, applyRecupero
+// CP2 — applyAssunzione, applyRecupero
 // ============================================================
-
-/**
- * Mark as 'saltata' every prior dose (dose_numero < targetDoseNumero) of the
- * same farmaco on the same day that is still in state 'prevista' or
- * 'ricalcolata'. Per Changelog §6.12:
- *   - the gap_minuti of skipped doses is NOT added to the target (which has
- *     its own delta);
- *   - the dose_prec_saltata flag is NOT written here: applyAssunzione writes
- *     it on N+1 (the next dose after target).
- *
- * Returns the updated plan along with the list of skipped-dose entries
- * (in their post-patch form, to build their logWrites from).
- *
- * S2b, decision 16 (SENTINEL_S2B_AUTOSKIP_PROTETTE): a dose among `protette`,
- * past T + n, is left as it is. It may have been taken without being
- * registered: only its own registration changes it, never the registration of
- * another dose (M3 on the record, M1 on the card).
- *
- * @param {import('./types.js').Plan} plan
- * @param {number} farmacoId
- * @param {string} dateStr
- * @param {number} targetDoseNumero
- * @param {Set<string>} [protette]
- * @returns {{ plan: import('./types.js').Plan, skipped: import('./types.js').PlanEntry[] }}
- */
-function autoSkip(plan, farmacoId, dateStr, targetDoseNumero, protette = new Set()) {
-  const skipped = [];
-  const newPlan = plan.map((e) => {
-    if (
-      e.farmaco.id === farmacoId &&
-      e.dateStr === dateStr &&
-      e.orario.dose_numero < targetDoseNumero &&
-      (e.stato === 'prevista' || e.stato === 'ricalcolata') &&
-      !protette.has(e.key)
-    ) {
-      const patched = { ...e, stato: 'saltata' };
-      skipped.push(patched);
-      return patched;
-    }
-    return e;
-  });
-  return { plan: newPlan, skipped };
-}
 
 /**
  * Register a dose assumption. Unifies the "tap PRESA" flow (now) and the
  * "l'ho presa alle..." retroactive flow: the caller always provides
  * dataEffettiva and oraEffettiva.
  *
- * Semantics (see spec sez. 4.2 / 4.3 and Changelog §6.10, §6.12):
+ * Decision 1 of 2026-12-30: registering a dose marks NO other dose saltata. A
+ * dose becomes saltata only on a person's tap on "Saltata". The doses before
+ * this one, still open and with their hour come, go to "Da registrare" by a
+ * rule on the hours (domain/postoDellaDose.js), and nothing is written on them.
+ *
+ * Semantics (see spec sez. 4.2 / 4.3 and Changelog §6.10):
  *   - target → stato='presa', ora_effettiva, delta_minuti
- *   - prior same-day doses of same farmaco still 'prevista'/'ricalcolata'
- *     → stato='saltata' (via autoSkip; gap NOT summed onto target)
  *   - if tipo_frequenza='intervallo' and next dose exists (same-day
  *     dose_numero+1, or cross-day first day with dose_numero=1):
  *       * ora_ricalcolata = composeIsoDateTime(dataEffettiva, oraEffettiva)
@@ -382,24 +344,29 @@ function autoSkip(plan, farmacoId, dateStr, targetDoseNumero, protette = new Set
  *       * gap_minuti = (target.gap_minuti before presa) - (target.recupero_minuti before presa) + delta
  *       * gap_originale = same
  *       * recupero_minuti = 0 (reset)
- *       * dose_prec_saltata = true IFF autoSkip skipped at least one dose
+ *       * dose_prec_saltata = false (the dose before is this one, taken)
  *   - if the next-dose newGap > SOGLIA_PROMPT_RECUPERO:
  *       prompt = { kind: 'gap_recovery', entryKey: nextDose.key }
  *   - NOTE on delta: computed against (ora_ricalcolata || ora_prevista) on
  *     target.dateStr, using calcolaDelta (DATETIME-based, no wraparound).
  *
  * INVARIANT (logWrites): every entry modified produces one LogAssunzione.
- * Ordering in logWrites: [skipped...] + [target] + [next-dose if modified].
+ * Ordering in logWrites: [target] + [next-dose if modified].
  *
  * S2b, the next dose (decision 16; Roberto, 2026-12-26, cases a and b and
  * point 1 A): the recalculation of N+1 is skipped -- N+1 stays as it was, with
  * its hour and its reminders -- when N+1
  *   - is already presa, saltata or sospesa (decision 2, condition 4: the
  *     regularisation does not overwrite a registered dose);
- *   - is among `input.protette`, past T + n;
+ *   - is among `input.protette`, the doses only their own gesture changes;
  *   - would move to an hour past T + n, or to an hour already passed while its
  *     reminder is still ahead (domain/daRegistrare.js ricalcoloAmmesso, with
- *     `input.adessoMs` and `input.nMin`).
+ *     `input.adessoMs` and `input.nMin`);
+ *   - would not stay the next dose, by hour (choice 1 A of 2026-12-30,
+ *     domain/postoDellaDose.js restaLaProssima). N+1 is found by number, and
+ *     with 08:00, 16:00 and 00:00 the numbers do not follow the hours: until
+ *     the search goes by hour, on the phone and on the Mini together (decision
+ *     9), a dose that would cross another one stays at its hour.
  * Without `input.adessoMs` the time rules do not apply, as before. The target
  * itself is always registered: T + n changes what the app proposes, never
  * what it accepts.
@@ -426,14 +393,8 @@ export function applyAssunzione(plan, input) {
   const gapBefore = target.gap_minuti;
   const recuperoBefore = target.recupero_minuti;
 
-  // Step 1: auto-skip prior same-day doses.
-  const { plan: planAfterSkip, skipped } = autoSkip(
-    plan,
-    target.farmaco.id,
-    target.dateStr,
-    target.orario.dose_numero,
-    protette
-  );
+  // Step 1, the auto-skip of the doses before, is gone: decision 1 of
+  // 2026-12-30. SENTINEL_RA_NIENTE_SALTATE
 
   // Step 2: compute delta against the effective planned time. When the dose
   // is already 'ricalcolata', ora_ricalcolata is a full ISO 'YYYY-MM-DDTHH:MM'
@@ -464,7 +425,7 @@ export function applyAssunzione(plan, input) {
   // Step 3: patch target → 'presa'.
   const oraEffettivaIso = `${dataEffettiva}T${oraEffettiva}:00`;
   const { plan: planWithTarget, entry: targetPatched } = patchEntry(
-    planAfterSkip,
+    plan,
     entryKey,
     {
       stato: 'presa',
@@ -474,8 +435,7 @@ export function applyAssunzione(plan, input) {
   );
 
   /** @type {import('./types.js').LogAssunzione[]} */
-  const logWrites = skipped.map(buildLogWrite);
-  logWrites.push(buildLogWrite(targetPatched));
+  const logWrites = [buildLogWrite(targetPatched)];
 
   let p = planWithTarget;
   /** @type {import('./types.js').AutoPrompt|null} */
@@ -489,7 +449,7 @@ export function applyAssunzione(plan, input) {
       target.dateStr,
       target.orario.dose_numero
     );
-    // SENTINEL_S2B_RICALCOLO_DOSE_DOPO -- the three skips of the header.
+    // SENTINEL_S2B_RICALCOLO_DOSE_DOPO -- the skips of the header.
     const daRicalcolare =
       nextDose &&
       STATI_DA_PRENDERE.includes(nextDose.stato) &&
@@ -502,14 +462,16 @@ export function applyAssunzione(plan, input) {
           target.farmaco.intervallo_ore * 60
         )
       : null;
+    const istanteNuovo = daRicalcolare ? parseIsoDateTime(newRicalc).dateObj.getTime() : null;
     const ammesso =
       daRicalcolare &&
       ricalcoloAmmesso({
         istanteVecchio: istanteDose(nextDose),
-        istanteNuovo: parseIsoDateTime(newRicalc).dateObj.getTime(),
+        istanteNuovo,
         adessoMs: input.adessoMs,
         nMin: input.nMin,
-      });
+      }) &&
+      restaLaProssima({ plan, presa: target, prossima: nextDose, istanteNuovo });
     if (ammesso) {
       const newGap = gapBefore - recuperoBefore + delta;
 
@@ -520,7 +482,7 @@ export function applyAssunzione(plan, input) {
         gap_minuti: newGap,
         gap_originale: newGap,
         recupero_minuti: 0,
-        dose_prec_saltata: skipped.length > 0,
+        dose_prec_saltata: false,
       });
       p = p2;
       logWrites.push(buildLogWrite(nextPatched));
@@ -624,10 +586,8 @@ export function applyRecupero(plan, entryKey, recuperoMinuti) {
  *     dose_prec_saltata → false; stato → 'prevista'.
  *   - Any user-applied recupero on N+1 is lost (undo = full restore).
  *
- * KNOWN LIMITATION (documented in Changelog §6.14 amendment): if
- * applyAssunzione auto-skipped prior same-day doses, applyAnnullaAssunzione does
- * NOT revive them — autoSkip doesn't track causal origin. The user would
- * have to manually re-open those doses in a future UI step.
+ * The doses before need nothing (decision 3 of 2026-12-30): registering this
+ * one wrote nothing on them, so undoing it leaves nothing to put back.
  *
  * S2b, point 2 of Roberto's answer to the first stop (2026-12-26): undoing a
  * presa lets the Mini bring a recalculated N+1 back to its planned hour, by

@@ -70,7 +70,6 @@ const AZIONI = {
   sospendi: async () => {},
   recupero: async () => {},
   ripristina: async () => {},
-  annullaUltima: async () => {},
   annullaAssunzione: async () => {},
   cambiaProfilo: async () => {},
   dismissPrompt: () => {},

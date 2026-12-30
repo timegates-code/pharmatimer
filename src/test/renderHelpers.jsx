@@ -25,6 +25,7 @@ import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppContext } from '../state/AppContext.jsx';
 import { initialState } from '../state/reducer.js';
+import { addDays } from '../utils/time.js';
 
 /**
  * Build a minimal ready AppState for tests. Override any field via `overrides`.
@@ -44,7 +45,11 @@ export function buildTestState(overrides = {}) {
  * Build a 3-entry Plan with one entry per state that most tests care about:
  *   [0] 'prevista'     – dose 1 at 08:00
  *   [1] 'ricalcolata'  – dose 2 ora_prevista 16:00, ora_ricalcolata 16:30, gap 30
- *   [2] 'presa'        – dose 3 ora_prevista 00:00, presa alle 23:55 (delta -5)
+ *   [2] 'presa'        – dose 3 ora_prevista 00:00, presa alle 23:55 della sera
+ *                        prima (delta -5). Until 2026-12-30 the fixture said
+ *                        23:55 of the same day, almost a day late: a pill no
+ *                        delta of -5 could describe, and in the future for
+ *                        every test that sets the hour in the morning.
  * Farmaco is a minimal denormalised object (AMB-7a.D confirmed).
  *
  * @param {{dateStr?: string}} [opts]
@@ -93,7 +98,7 @@ export function buildTestPlan({ dateStr = '2026-04-19' } = {}) {
     {
       key: `${dateStr}-1-3`, dateStr, farmaco, orario: orario(3),
       ora_prevista: '00:00', ora_ricalcolata: null, ora_ricalcolata_originale: null,
-      ora_effettiva: `${dateStr}T23:55:00`, delta_minuti: -5,
+      ora_effettiva: `${addDays(dateStr, -1)}T23:55:00`, delta_minuti: -5,
       gap_minuti: 0, gap_originale: 0, recupero_minuti: 0,
       stato: 'presa', dose_prec_saltata: false,
     },
@@ -114,7 +119,6 @@ function defaultNoopActions() {
     sospendi: async () => {},
     recupero: async () => {},
     ripristina: async () => {},
-    annullaUltima: async () => {},
     cambiaProfilo: async () => {},
     dismissPrompt: () => {},
     setSetting: async () => ({ ok: true }),

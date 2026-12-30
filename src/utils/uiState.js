@@ -27,7 +27,7 @@
 // the HH:MM portion for any consumer that needs minutes-of-day arithmetic.
 // ============================================================
 
-import { timeToMinutes, parseIsoDateTime } from './time.js';
+import { timeToMinutes, parseIsoDateTime, addDays } from './time.js';
 import { TOLLERANZA_MIN } from '../domain/constants.js';
 import { oltreTn } from '../domain/daRegistrare.js';
 import { bloccaCard, offreRegistraConOra } from '../domain/esitoRegistrazione.js';
@@ -122,18 +122,21 @@ export function getCardState(entry, now) {
  *      'bloccata' with "Registra con l'ora" (decision 13); past T + n
  *      'da_registrare', with the three choices (decision 17);
  *   4. past T + n: 'da_registrare' (condition 5);
- *   5. the Mini does not answer: 'copia', neutral (decision 19);
- *   6. otherwise the time states of getCardState.
+ *   5. another dose of the same farmaco is declared taken, and this one can
+ *      only be registered: 'da_registrare' too, before T + n (decision 3 of
+ *      2026-12-30, `perUnaPresa` from domain/postoDellaDose.js);
+ *   6. the Mini does not answer: 'copia', neutral (decision 19);
+ *   7. otherwise the time states of getCardState.
  * `adessoMs` is the instant of `now` in epoch ms: n is counted in real
  * minutes (domain/daRegistrare.js).
  * SENTINEL_S2B_STATO_CARD
  *
  * @param {import('../domain/types.js').PlanEntry} entry
  * @param {{now: {dateStr: string, minutes: number}, adessoMs: number,
- *          esito?: object|null, copia?: boolean}} ctx
+ *          esito?: object|null, copia?: boolean, perUnaPresa?: boolean}} ctx
  * @returns {'presa'|'saltata'|'sospesa'|'bloccata'|'da_registrare'|'copia'|'prossima'|'in_attesa'|'in_ritardo'}
  */
-export function statoCard(entry, { now, adessoMs, esito = null, copia = false }) {
+export function statoCard(entry, { now, adessoMs, esito = null, copia = false, perUnaPresa = false }) {
   if (entry.stato === 'presa') return 'presa';
   if (entry.stato === 'saltata') return 'saltata';
   if (entry.stato === 'sospesa') return 'sospesa';
@@ -141,8 +144,23 @@ export function statoCard(entry, { now, adessoMs, esito = null, copia = false })
     return offreRegistraConOra(esito) && oltreTn(entry, adessoMs) ? 'da_registrare' : 'bloccata';
   }
   if (oltreTn(entry, adessoMs)) return 'da_registrare';
+  if (perUnaPresa === true) return 'da_registrare';
   if (copia === true) return 'copia';
   return getCardState(entry, now);
+}
+
+/**
+ * How a day is called on the phone, relative to `oggiStr`: 'ieri', 'oggi',
+ * 'domani', or 'altro' for any other. The phrases are in utils/testi.js.
+ * @param {string} dateStr 'YYYY-MM-DD'
+ * @param {string} oggiStr 'YYYY-MM-DD'
+ * @returns {'ieri'|'oggi'|'domani'|'altro'}
+ */
+export function tipoGiorno(dateStr, oggiStr) {
+  if (dateStr === oggiStr) return 'oggi';
+  if (dateStr === addDays(oggiStr, -1)) return 'ieri';
+  if (dateStr === addDays(oggiStr, 1)) return 'domani';
+  return 'altro';
 }
 
 /**

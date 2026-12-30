@@ -195,6 +195,7 @@ export function OrologioPresa({ oggiStr, iniziale = null, adesso = () => new Dat
         <button
           type="button"
           onClick={conferma}
+          data-tocco="registra"
           disabled={!completo || futura}
           className="flex-1 py-3 rounded-xl text-sm font-semibold transition-all active:scale-95"
           style={{

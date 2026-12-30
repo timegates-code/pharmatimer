@@ -41,7 +41,7 @@ function deps(op) {
     dispatch: (a) => {
       dispatched.push(a);
     },
-    getState: () => ({ plan, presoStack: [] }),
+    getState: () => ({ plan }),
     repo,
     domainCall: () => ({ plan, prompt: null, logWrites: LOG_WRITES }),
     op,

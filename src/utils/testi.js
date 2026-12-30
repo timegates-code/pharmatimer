@@ -317,6 +317,28 @@ const RIGA_RETE =
   'Il telefono sembra senza rete. Non so se la registrazione \u00e8 arrivata al Mini: lo controllo da solo appena torna la rete. Non serve registrarla di nuovo.';
 const RIGA_TAILSCALE = 'Se usi Tailscale, controlla che sia acceso e autorizzato su questo telefono.';
 
+/* The outcomes of an undo (F1 3.5 of 2026-12-30, point b). Said with the texts
+ * of a registration they were false: "registrala con l'ora in cui l'hai presa"
+ * to whoever was taking a presa away. SENTINEL_RA_TESTI_ANNULLO */
+export const ESITO_ANNULLO_IN_CORSO = 'Annullamento in corso\u2026';
+export const ESITO_NON_ANNULLATA = 'Non annullata';
+export const ESITO_GIA_ANNULLATA = 'Gi\u00e0 annullata';
+
+const OP_ANNULLO = Object.freeze(['annullaAssunzione', 'annullaUltima']);
+
+const ANNULLO_DA_SOLO = 'lo controllo da solo appena risponde. Non serve rifarlo.';
+const RIGA_ANNULLO_APERTA =
+  `Il Mini non ha ancora risposto all'annullamento. Non so se \u00e8 arrivato: ${ANNULLO_DA_SOLO}`;
+const RIGA_ANNULLO_RETE =
+  "Il telefono sembra senza rete. Non so se l'annullamento \u00e8 arrivato al Mini: lo controllo da solo appena torna la rete. Non serve rifarlo.";
+const RIGA_ANNULLO_OFFLINE =
+  "Il telefono \u00e8 senza rete e l'annullamento non \u00e8 partito. La presa resta registrata: se serve, rifallo quando torna la rete.";
+const RIGA_ANNULLO_NON_PARTITO =
+  "L'annullamento non \u00e8 partito perch\u00e9 il Mini non rispondeva. La presa resta registrata.";
+const RIGA_ANNULLO_ANCORA_PRESA = "Per il Mini la presa \u00e8 ancora registrata. Se serve, rifai l'annullamento.";
+const RIGA_ANNULLO_GIA_FATTO = 'Per il Mini questa presa era gi\u00e0 stata annullata.';
+const RIGA_ANNULLO_ALTRO = "Il Mini non ha accettato l'annullamento. La presa resta registrata.";
+
 const STATO_MINI = Object.freeze({
   presa: 'gi\u00e0 presa',
   saltata: 'gi\u00e0 segnata come saltata',
@@ -345,6 +367,47 @@ function rigaChiusa(e) {
   return ora ? `Per il Mini questa dose risulta ${stato} alle ${ora}.` : `Per il Mini questa dose risulta ${stato}.`;
 }
 
+/** The Mini did not answer an undo, with the hour of its last answer when known. */
+function rigaAnnulloMini(e) {
+  const quando = e.ultima_risposta_ms;
+  const testa = Number.isFinite(quando) && quando > 0
+    ? `Il Mini non risponde (ultima risposta alle ${oraDi(quando)} del ${giornoDi(quando)}).`
+    : 'Il Mini non risponde.';
+  const base = `${testa} Non so se l'annullamento \u00e8 arrivato: ${ANNULLO_DA_SOLO}`;
+  return e.tailscale === true ? `${base} ${RIGA_TAILSCALE}` : base;
+}
+
+/**
+ * The refusal, or the certain failure, of an undo. A dose the Mini holds open
+ * was undone already: the 409 of /undo says exactly that, with or without a
+ * reread behind it (log_assunzioni.py post_undo).
+ */
+function testoAnnulloFallito(e) {
+  if (e.causa === 'chiusa' && e.stato_mini == null) {
+    return Object.freeze({ etichetta: ESITO_GIA_ANNULLATA, riga: RIGA_ANNULLO_GIA_FATTO });
+  }
+  let riga;
+  if (e.causa === 'chiusa') riga = e.stato_mini === 'presa' ? RIGA_ANNULLO_ANCORA_PRESA : rigaChiusa(e);
+  else if (e.causa === 'mini') riga = RIGA_ANNULLO_ANCORA_PRESA;
+  else if (e.causa === 'offline') riga = RIGA_ANNULLO_OFFLINE;
+  else if (e.causa === 'non_partita') riga = RIGA_ANNULLO_NON_PARTITO;
+  else if (e.causa === 'assente') riga = RIGA_ASSENTE;
+  else if (e.causa === 'accesso') riga = RIGA_ACCESSO;
+  else riga = RIGA_ANNULLO_ALTRO;
+  return Object.freeze({ etichetta: ESITO_NON_ANNULLATA, riga });
+}
+
+function testoEsitoAnnullo(e) {
+  if (e.esito === 'in_corso') return Object.freeze({ etichetta: ESITO_ANNULLO_IN_CORSO, riga: null });
+  if (e.esito === 'da_verificare') {
+    const riga =
+      e.causa === 'aperta' ? RIGA_ANNULLO_APERTA : e.causa === 'rete' ? RIGA_ANNULLO_RETE : rigaAnnulloMini(e);
+    return Object.freeze({ etichetta: ESITO_DA_VERIFICARE, riga });
+  }
+  if (e.esito === 'non_registrata' || e.esito === 'rifiutata') return testoAnnulloFallito(e);
+  return null;
+}
+
 /**
  * The two lines of an outcome, for its card. TOTAL: `null` for a record
  * that is not an outcome.
@@ -353,6 +416,7 @@ function rigaChiusa(e) {
  */
 export function testoEsitoRegistrazione(e) {
   if (!e || typeof e !== 'object') return null;
+  if (OP_ANNULLO.includes(e.op)) return testoEsitoAnnullo(e);
   if (e.esito === 'in_corso') return Object.freeze({ etichetta: ESITO_IN_CORSO, riga: null });
   if (e.esito === 'da_verificare') {
     const riga = e.causa === 'aperta' ? RIGA_APERTA : e.causa === 'rete' ? RIGA_RETE : rigaDaVerificareMini(e);
@@ -557,6 +621,67 @@ export function testoAnnullamentoRifiutato(d) {
     riga,
     dalle: `Puoi annullare dalle ${quando}.`,
   });
+}
+
+/* ============================================================
+ * Registrare e annullare una dose -- decisions 7, 8 and 10 of 2026-12-30, the
+ * texts of F1 section 3 with form A, choice 2 A and the change f.
+ * SENTINEL_RA_TESTI
+ * ------------------------------------------------------------
+ * Plain words, with the day and the hour. `tipo` is the caller's name for the
+ * day (utils/uiState.js tipoGiorno).
+ * ============================================================ */
+
+/** Under the check of every dose taken: it opens the sheet, it undoes nothing. */
+export const PRESA_ETICHETTA = 'Presa';
+/** The body of the card of a dose taken, for a screen reader. */
+export const PRESA_APRI = 'Apri la dose presa';
+
+/** The sheet of a dose taken: its two buttons, and where the dose goes. */
+export const FOGLIO_CONFERMO = 'Confermo presa';
+export const FOGLIO_TOGLI = 'Togli la registrazione';
+export const FOGLIO_CHIUDI = 'Chiudi';
+const FOGLIO_DOVE = Object.freeze({
+  da_prendere: 'La dose torna da prendere.',
+  da_registrare: 'La dose torna in \u00abDa registrare\u00bb, in cima a Oggi.',
+});
+
+export function testoDoveTorna(dove) {
+  return FOGLIO_DOVE[dove] ?? FOGLIO_DOVE.da_prendere;
+}
+
+/** 'di oggi 30/12', 'di ieri 29/12', 'di domani 31/12', or 'del 28/12'. */
+function diQuelGiorno(tipo, dateStr) {
+  const gm = giornoMeseDi(dateStr);
+  if (gm === null) return null;
+  return tipo === 'oggi' || tipo === 'ieri' || tipo === 'domani' ? `di ${tipo} ${gm}` : `del ${gm}`;
+}
+
+/** 'Dose delle 08:00 di oggi 30/12'. Without an hour or a day, null. */
+export function testoDoseDelFoglio({ hhmm, tipo, dateStr } = {}) {
+  const giorno = diQuelGiorno(tipo, dateStr);
+  return testoPresente(hhmm) && giorno !== null ? `Dose delle ${hhmm} ${giorno}` : null;
+}
+
+/** 'GG/MM' under the check, for a dose taken on another day than its card's. */
+export function testoGiornoPresa(dateStr) {
+  return giornoMeseDi(dateStr);
+}
+
+/**
+ * Why a card has no PRESA: the dose it comes after, with its day when it is not
+ * the day of the card.
+ */
+export function testoVieneDopo({ hhmm, altroGiorno = false, tipo, dateStr } = {}) {
+  if (!testoPresente(hhmm)) return null;
+  const giorno = altroGiorno ? diQuelGiorno(tipo, dateStr) : null;
+  return giorno === null ? `Viene dopo la dose delle ${hhmm}.` : `Viene dopo la dose delle ${hhmm} ${giorno}.`;
+}
+
+/** The first tap on the PRESA of another dose, come under the finger. */
+export function testoToccoRipetuto(farmacoNome) {
+  const nome = testoPresente(farmacoNome) ? farmacoNome : 'il farmaco';
+  return `Tocco ripetuto: ${nome} non \u00e8 stato registrato. Se l'hai preso, tocca di nuovo PRESA.`;
 }
 
 /* ============================================================

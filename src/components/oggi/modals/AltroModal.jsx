@@ -48,6 +48,7 @@ const LABEL_ID = 'altro-modal-title';
  *   soloOra?: boolean,
  *   iniziale?: {dateStr: string, hhmm: string} | null,
  *   adesso?: () => Date,
+ *   senzaPresa?: boolean,
  * }} props
  *
  * S2b: "L'ho presa alle..." opens the one clock (OrologioPresa), with
@@ -58,6 +59,10 @@ const LABEL_ID = 'altro-modal-title';
  * ("Registra con l'ora" after a presa not registered or refused), with
  * `iniziale` the day and the hour of the tap, chosen and visible. "Indietro"
  * closes.
+ *
+ * Decision 7 of 2026-12-30: `senzaPresa` leaves "L'ho presa alle..." out, for a
+ * dose still to come while a dose of the same farmaco comes first. It never
+ * touches `soloOra`: a declared presa can always be registered again (M2).
  */
 export function AltroModal({
   entry,
@@ -70,6 +75,7 @@ export function AltroModal({
   soloOra = false,
   iniziale = null,
   adesso = undefined,
+  senzaPresa = false,
 }) {
   const { tokens: t } = useTheme();
   const [mode, setMode] = useState(soloOra ? 'timepick' : 'choose');
@@ -87,6 +93,7 @@ export function AltroModal({
   return (
     <div
       data-testid="altro-modal"
+      data-tocco-dose={entry.key}
       className="fixed inset-0 z-50 flex items-end justify-center"
       style={{ background: t.modalOverlay }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
@@ -121,6 +128,7 @@ export function AltroModal({
             <button
               type="button"
               onClick={() => { onSaltata(entry); onClose(); }}
+              data-tocco="registra"
               className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center gap-3 px-4"
               style={{ background: t.redBg, color: t.redTx, border: `1px solid ${t.red}30` }}
             >
@@ -138,6 +146,7 @@ export function AltroModal({
             <button
               type="button"
               onClick={() => { onSospesa(entry); onClose(); }}
+              data-tocco="registra"
               className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center gap-3 px-4"
               style={{ background: t.sospesaBg, color: t.textSecondary, border: `1px solid ${t.sospesaBd}` }}
             >
@@ -150,20 +159,23 @@ export function AltroModal({
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setMode('timepick')}
-              className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center gap-3 px-4"
-              style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
-            >
-              <IconClock color={t.blueTx} />
-              <div className="text-left">
-                <div>L'ho presa alle...</div>
-                <div className="text-xs font-normal opacity-70 mt-0.5">
-                  Registra un orario passato
+            {/* SENTINEL_RA_ALTRO_SENZA_PRESA */}
+            {!senzaPresa && (
+              <button
+                type="button"
+                onClick={() => setMode('timepick')}
+                className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center gap-3 px-4"
+                style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
+              >
+                <IconClock color={t.blueTx} />
+                <div className="text-left">
+                  <div>L'ho presa alle...</div>
+                  <div className="text-xs font-normal opacity-70 mt-0.5">
+                    Registra un orario passato
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+            )}
           </div>
         ) : (
           <OrologioPresa

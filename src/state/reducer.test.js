@@ -53,7 +53,11 @@ describe('reducer — stato iniziale', () => {
       orari: [],
       plan: [],
       prompt: null,
-      presoStack: [],
+      // Answer to the stop of 2026-12-30: the prese of the doses that left the
+      // plan, for the rules 2 and 3 of domain/postoDellaDose.js.
+      preseUscite: [],
+      // Decision 8 of 2026-12-30: the list of the prese is gone, a presa is
+      // undone from its own card and never as "the last one".
       error: null,
       simulatedNow: null,
       lastBuiltForDay: null,
@@ -173,33 +177,23 @@ describe('reducer — init flow', () => {
 describe('reducer — COMMIT_APPLY_RESULT', () => {
   const base = { ...initialState, status: 'ready', plan: [makeEntry()] };
 
-  it('aggiorna plan e prompt, non modifica presoStack se pushPresoKey è null', () => {
+  it('aggiorna plan e prompt, e niente altro', () => {
     const newPlan = [makeEntry('2026-04-18-1-1', { stato: 'presa' })];
     const next = reducer(base, {
       type: 'COMMIT_APPLY_RESULT',
-      payload: { plan: newPlan, prompt: null, pushPresoKey: null },
+      payload: { plan: newPlan, prompt: null },
     });
+    expect(next).toEqual({ ...base, plan: newPlan, prompt: null });
     expect(next.plan).toBe(newPlan);
-    expect(next.prompt).toBeNull();
-    expect(next.presoStack).toEqual([]);
   });
 
   it('imposta prompt quando fornito dal dominio', () => {
     const prompt = { kind: 'gap_recovery', entryKey: '2026-04-18-1-2' };
     const next = reducer(base, {
       type: 'COMMIT_APPLY_RESULT',
-      payload: { plan: base.plan, prompt, pushPresoKey: null },
+      payload: { plan: base.plan, prompt },
     });
     expect(next.prompt).toEqual(prompt);
-  });
-
-  it('appende pushPresoKey alla presoStack preservando ordine', () => {
-    const s = { ...base, presoStack: ['k1'] };
-    const next = reducer(s, {
-      type: 'COMMIT_APPLY_RESULT',
-      payload: { plan: base.plan, prompt: null, pushPresoKey: 'k2' },
-    });
-    expect(next.presoStack).toEqual(['k1', 'k2']);
   });
 });
 
@@ -226,28 +220,16 @@ describe('reducer — plan maintenance', () => {
     const next = reducer(s, { type: 'DISMISS_PROMPT' });
     expect(next.prompt).toBeNull();
   });
-
-  it('POP_PRESO_STACK rimuove l\'ultimo entry', () => {
-    const s = { ...initialState, presoStack: ['a', 'b', 'c'] };
-    const next = reducer(s, { type: 'POP_PRESO_STACK' });
-    expect(next.presoStack).toEqual(['a', 'b']);
-  });
-
-  it('POP_PRESO_STACK su stack vuoto ritorna lo stato invariato', () => {
-    const next = reducer(initialState, { type: 'POP_PRESO_STACK' });
-    expect(next).toBe(initialState);
-  });
 });
 
 describe('reducer — APPLY_CAMBIO_PROFILO', () => {
-  it('aggiorna profiloAttivo/profili/plan/lastBuiltForDay e resetta prompt + presoStack', () => {
+  it('aggiorna profiloAttivo/profili/plan/lastBuiltForDay e resetta prompt', () => {
     const s = {
       ...initialState,
       status: 'ready',
       profiloAttivo: makeProfilo({ id: 1 }),
       profili: [makeProfilo({ id: 1, attivo: 1 }), makeProfilo({ id: 2, attivo: 0, nome_profilo: 'Nottambulo' })],
       prompt: { kind: 'gap_recovery', entryKey: 'k' },
-      presoStack: ['k1', 'k2'],
       plan: [makeEntry()],
     };
     const nuovoAttivo = makeProfilo({ id: 2, attivo: 1, nome_profilo: 'Nottambulo' });
@@ -264,7 +246,6 @@ describe('reducer — APPLY_CAMBIO_PROFILO', () => {
     expect(next.plan).toEqual([]);
     expect(next.lastBuiltForDay).toBe('2026-04-18');
     expect(next.prompt).toBeNull();
-    expect(next.presoStack).toEqual([]);
   });
 });
 
@@ -365,17 +346,15 @@ describe('reducer — invarianti', () => {
     expect(next.farmaci).toBe(s.farmaci);
   });
 
-  it('SET_SIMULATED_NOW non tocca plan / lastBuiltForDay / presoStack', () => {
+  it('SET_SIMULATED_NOW non tocca plan / lastBuiltForDay', () => {
     const s = {
       ...initialState,
       plan: [makeEntry()],
       lastBuiltForDay: '2026-04-18',
-      presoStack: ['k1'],
     };
     const next = reducer(s, { type: 'SET_SIMULATED_NOW', payload: '14:00' });
     expect(next.plan).toBe(s.plan);
     expect(next.lastBuiltForDay).toBe(s.lastBuiltForDay);
-    expect(next.presoStack).toBe(s.presoStack);
   });
 });
 
@@ -405,17 +384,6 @@ describe('SET_IMPOSTAZIONE (Sessione 7a, §6.27)', () => {
       payload: { chiave: 'tema', valore: 'light' },
     });
     expect(s3.impostazioni).toEqual({ tema: 'light', nome_utente: 'Ada' });
-  });
-});
-
-// ============================================================
-// REMOVE_PRESO_KEY (Sessione 7d-2 CP4, §6.62)
-// ============================================================
-describe('REMOVE_PRESO_KEY (Sessione 7d-2 CP4, §6.62)', () => {
-  it('rimuove la key dal presoStack preservando ordine delle altre', () => {
-    const s = { ...initialState, presoStack: ['k1', 'k2', 'k3'] };
-    const next = reducer(s, { type: 'REMOVE_PRESO_KEY', payload: 'k2' });
-    expect(next.presoStack).toEqual(['k1', 'k3']);
   });
 });
 
