@@ -12,6 +12,7 @@ import {
   applyRecupero,
   applyRipristino,
   applyAnnullaAssunzione,
+  buildLogWrite,
   ricalcolaPianoDaProfilo,
 } from '../domain/recalc.js';
 import { buildMultiDayPlan } from '../domain/planBuilder.js';
@@ -49,6 +50,17 @@ import {
   bloccaCard,
   valoriDellaDose,
 } from '../domain/esitoRegistrazione.js';
+// SENTINEL_FO_IMPORT_ACTIONS
+import {
+  ESITI_SALVA,
+  STATI_INCERTO,
+  improntaScheda,
+  nomeUguale,
+  risolviIncerto,
+} from '../domain/salvataggio.js';
+import { defaultNewId } from '../domain/outboxSplitter.js';
+import { leggiIncerti, scriviIncerti } from '../data/repository/salvataggiStore.js';
+import { testoSalvaNonRiuscito, testoEliminaNonRiuscito } from '../utils/testi.js';
 import { rescheduleAllNotifications } from '../services/notifications.js';
 
 // ------------------------------------------------------------
@@ -273,6 +285,10 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const adesso = Date.now();
       if (!forza && adesso - ultimaRilettura < RILETTURA_THROTTLE_MS) return;
       ultimaRilettura = adesso;
+      // SENTINEL_FO_RILETTURA_AI_TRIGGER -- the list after a save whose outcome is
+      // not known: beside the registrations, which never wait for it. This is its
+      // slow way, the opening and the minute; the quick one is rileggiSalvataggi.
+      if (elencoInDubbio()) rileggiElenco();
       const aperti = Object.values(esiti.tutti()).filter(daRileggere);
       const latch = getState().senzaCollegamento === true;
       if (aperti.length === 0 && !latch) return;
@@ -440,6 +456,180 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   }
 
   // ----------------------------------------------------------
+  // The list of the farmaci after a save, or a deletion (cause 4)
+  // ----------------------------------------------------------
+  // SENTINEL_FO_DOPO_IL_SALVA
+  // Decision 3 of 2026-12-31 and point l of the answer to F1. What the Mini wrote
+  // shows at once, from its answer, and the list is read again behind it with no
+  // error on screen. A save whose outcome is not known leaves a record: the list
+  // is read from the Mini until it is known (rileggiSalvataggi), and the record
+  // says how it ended until the person has read it. Nothing is ever sent again.
+  let incerti = [];
+  // Per form: the farmaci that were there at its first "Salva", and its names.
+  const schede = new Map();
+  // Per form: how many of its requests outlived W and are still on their way.
+  const inViaggio = new Map();
+  let elencoDaRileggere = false;
+  // The saves and deletions so far: a list, or a log, read before one of them
+  // never writes over it.
+  let salvataggi = 0;
+  // The log as it was read last, for a plan built with no request.
+  let registroLetto = [];
+
+  function impostaIncerti(lista) {
+    incerti = lista;
+    scriviIncerti(incerti);
+    dispatch({ type: 'SET_SALVATAGGI_INCERTI', payload: incerti });
+  }
+
+  function dimenticaIncerti(superato) {
+    const restano = incerti.filter((r) => !superato(r));
+    if (restano.length !== incerti.length) impostaIncerti(restano);
+  }
+
+  /** "Ho letto", on the line of a save whose end is known. */
+  function hoLettoSalvataggio(codice) {
+    dimenticaIncerti((r) => r.codice === codice);
+  }
+
+  /** The end of a save, or of a deletion, is not known, or the list did not come. */
+  function elencoInDubbio() {
+    return elencoDaRileggere || incerti.some((r) => r.stato === STATI_INCERTO.ATTESA);
+  }
+
+  /**
+   * SENTINEL_FO_RILETTURA_IN_FRETTA
+   * While a line says "Non so ancora se ..." the person may add the farmaco a
+   * second time, so the list does not wait for the throttle of the registrations:
+   * it is read at once when the network or the app comes back and when a new form
+   * opens, and every RILETTURA_ELENCO_MS in between. The callers are AppContext
+   * and FarmaciTab; with nothing in doubt nothing is read.
+   */
+  function rileggiSalvataggi() {
+    if (getState().status === 'ready' && elencoInDubbio()) rileggiElenco();
+  }
+
+  // The read of the list on its way, or null.
+  let lettura = null;
+  // The lists read so far: the plan of one never covers the plan of the next.
+  let elenchi = 0;
+
+  /**
+   * The list from the Mini, into the state. ONE read at a time: who asks while
+   * one is on its way is served by that one, and another starts at its end only
+   * if it brought nothing -- no answer, or a save written after it had left.
+   * SENTINEL_FO_UNA_LETTURA
+   */
+  function rileggiElenco() {
+    if (lettura !== null) {
+      lettura.richiesta = true;
+      return;
+    }
+    const questa = { richiesta: false };
+    lettura = questa;
+    void leggiElenco().then((letto) => {
+      lettura = null;
+      if (!letto && questa.richiesta) rileggiElenco();
+    });
+  }
+
+  /** True when the list was read and shown. NEVER throws, and shows no error. */
+  async function leggiElenco() {
+    const da = salvataggi;
+    try {
+      const elenco = typeof repo.leggiElenco === 'function' ? await repo.leggiElenco() : null;
+      // SENTINEL_FO_ELENCO_VECCHIO
+      if (!elenco || da !== salvataggi) return false;
+      elencoDaRileggere = false;
+      elenchi += 1;
+      const mio = elenchi;
+      dispatch({ type: 'SET_FARMACI', payload: elenco.farmaci });
+      dispatch({ type: 'SET_ORARI', payload: elenco.orari });
+      const sciolti = incerti.map((r) =>
+        risolviIncerto(r, elenco, Date.now(), { aperta: inViaggio.has(r.codice) })
+      );
+      if (sciolti.some((r, i) => r !== incerti[i])) impostaIncerti(sciolti);
+      // Not awaited: the log has no time limit of its own, and the next read of
+      // the list must not wait for it.
+      void rebuildPlanFromFresh({
+        farmaci: elenco.farmaci,
+        orari: elenco.orari,
+        vale: () => da === salvataggi && mio === elenchi,
+      }).catch(() => {});
+      return true;
+    } catch {
+      // what was saved is on screen already
+      return false;
+    }
+  }
+
+  /**
+   * SENTINEL_FO_MOSTRA_SUBITO
+   * These farmaci and rows, in the list and in Oggi at once: the plan is built
+   * from what the phone holds, with no request that may not come back. The log is
+   * the one read last, under the doses on screen, which carry the gestures made
+   * since: a registered presa stays registered. The page timers and the published
+   * calendar follow the plan from their one seat, the effect of AppContext.
+   */
+  function mostraElenco(farmaci, orari) {
+    const stato = getState();
+    dispatch({ type: 'SET_FARMACI', payload: farmaci });
+    dispatch({ type: 'SET_ORARI', payload: orari });
+    if (!stato.profiloAttivo) return;
+    const righe = new Map(registroLetto.map((l) => [chiaveEsito(l), l]));
+    for (const e of stato.plan ?? []) {
+      if (e.stato === 'prevista') righe.delete(e.key);
+      else righe.set(e.key, buildLogWrite(e));
+    }
+    const registro = [...righe.values()];
+    const today = selectToday(stato);
+    const startDate = addDays(today, -PLAN_DAYS_BEFORE);
+    const plan = buildMultiDayPlan({
+      profilo: stato.profiloAttivo,
+      farmaci,
+      orari,
+      logAssunzioni: registro.filter((l) => l.data >= startDate),
+      startDate,
+      numDays: PLAN_TOTAL_DAYS,
+    });
+    const uscite = registro.filter((l) => l.data < startDate && l.stato === 'presa');
+    dispatch({
+      type: 'REBUILD_PLAN',
+      payload: { plan, lastBuiltForDay: today, preseUscite: [...(stato.preseUscite ?? []), ...uscite] },
+    });
+  }
+
+  /** What a failure says of the farmaco. Without a Mini, the phone wrote nothing. */
+  function fattiDelFallimento(err) {
+    if (err?.code !== 'SALVATAGGIO') {
+      return { esito: ESITI_SALVA.NON_SALVATO, causa: 'telefono', motivo: err?.message ?? null };
+    }
+    const { esito, causa = null, motivo = null, farmacoId } = err;
+    return farmacoId === undefined ? { esito, causa, motivo } : { esito, causa, motivo, farmacoId };
+  }
+
+  /** After a save, or a deletion, that is not confirmed. `codice` names it. */
+  function seguiIlFallimento(err, fatti, codice) {
+    // A token the Mini does not know any more: the next read ends the session, as
+    // it does for a registration.
+    if (fatti.causa === 'accesso') void rebuildPlan();
+    // SENTINEL_FO_ELENCO_DOPO_UN_NO -- a certain no leaves the list as it was, but
+    // for a farmaco the Mini does not have any more: another phone deleted it.
+    if (fatti.esito === ESITI_SALVA.NON_SALVATO && fatti.causa !== 'assente') return;
+    elencoDaRileggere = true;
+    if (err.seguito) {
+      inViaggio.set(codice, (inViaggio.get(codice) ?? 0) + 1);
+      void err.seguito.then(() => {
+        const restano = inViaggio.get(codice) - 1;
+        if (restano > 0) inViaggio.set(codice, restano);
+        else inViaggio.delete(codice);
+        rileggiElenco();
+      });
+    }
+    rileggiElenco();
+  }
+
+  // ----------------------------------------------------------
   // init / rebuildPlan
   // ----------------------------------------------------------
 
@@ -452,6 +642,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
    */
   async function leggiRegistro(startDate, endDate) {
     const righe = await repo.getLogByRange(addDays(startDate, -1), endDate);
+    registroLetto = righe;
     return {
       logAssunzioni: righe.filter((l) => l.data >= startDate),
       preseUscite: righe.filter((l) => l.data < startDate && l.stato === 'presa'),
@@ -479,6 +670,10 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // the old queue, before the plan: a card never opens as "da prendere"
       // over an outcome that blocks it.
       esiti.carica();
+      // SENTINEL_FO_INIT_INCERTI -- the saves whose outcome was not known when the
+      // app closed: their lines are there again, and rileggiEsiti below rereads.
+      const incertiRimasti = leggiIncerti();
+      if (incertiRimasti.length > 0) impostaIncerti(incertiRimasti);
       await caricaRimaste();
       ascoltaEsitiTardivi();
 
@@ -580,10 +775,13 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const endDate = addDays(today, PLAN_DAYS_AFTER);
       const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
       raccogliStatoCopia({ dispatch, repo });
+      // SENTINEL_FO_STATO_DI_ADESSO -- the farmaci as they are now, and not as they
+      // were when the log was asked for: one saved in the meantime stays in Oggi.
+      const adesso = getState();
       const plan = buildMultiDayPlan({
-        profilo: state.profiloAttivo,
-        farmaci: state.farmaci,
-        orari: state.orari,
+        profilo: adesso.profiloAttivo ?? state.profiloAttivo,
+        farmaci: adesso.farmaci,
+        orari: adesso.orari,
         logAssunzioni,
         startDate,
         numDays: PLAN_TOTAL_DAYS,
@@ -1239,51 +1437,26 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // Farmaci CRUD thunks (Sessione 8c-2 CP5 / §11 v2.5.28)
   // ----------------------------------------------------------
   //
-  // Pessimistic pattern: all repo writes complete inside a
-  // `withTransaction('rw', ['farmaci','orari_base'], ...)` scope
-  // before state mutations are dispatched. Post-commit we refetch
-  // BOTH farmaci AND orari (§6.93 — extended rationale below),
-  // then dispatch SET_FARMACI + SET_ORARI, then rebuild the plan
-  // via `rebuildPlanFromFresh` (§6.95 — stateRef-bypass below).
+  // SENTINEL_FO_THUNK_FARMACI -- cause 4, decision 3 of 2026-12-31. Pessimistic:
+  // one request (repo.salvaFarmaco), and nothing on screen before it is
+  // confirmed. After it the list and the plan follow the answer at once
+  // (mostraElenco above), and the list is read again behind them. A failure is
+  // said by the form that asked, with the text returned here: no strip of a few
+  // seconds covers it.
   //
-  // §6.93 rationale: rebuildPlan reads state.orari to build the
-  // multi-day plan. After replaceOrariForFarmaco(...) state.orari
-  // is stale; a SET_FARMACI-only refresh (as the §11 prompt wrote
-  // literally) would produce a plan based on pre-edit timings.
-  // Refetching via repo.getAllOrari() + SET_ORARI keeps the state
-  // coherent at zero UX cost. The reducer already exposes SET_ORARI
-  // (reducer.js:164, introduced 8a CP4 alongside SET_FARMACI).
+  // §6.95 still holds: `getState()` follows a dispatch one render later, so the
+  // farmaci and the rows just written are handed to the plan, never read back.
   //
-  // §6.95 rationale (hotfix CP6 8c-2, scoperta durante browser step 4):
-  // calling `await rebuildPlan()` right after SET_FARMACI/SET_ORARI
-  // reads `stateRef.current`, which AppContext updates in a
-  // `useEffect([state])` that runs one tick AFTER the dispatch.
-  // Within the same microtask chain the thunk sees a state snapshot
-  // that still excludes the freshly-written farmaco/orari — result:
-  // the new med has zero entries in the plan. The fix keeps the
-  // freshly-fetched `farmaci` + `orariAll` in local scope and feeds
-  // them directly to `buildMultiDayPlan`, bypassing stateRef. Note:
-  // `updateProfilo` (see above) has the same pattern but its active
-  // profilo is spread into the dispatch payload so the observable
-  // effect differs — retrofit candidate for 8d.
-  //
-  // Soft-delete invariant (§6.67): deleteFarmaco sets attivo=0 at
-  // repo level. With GET_FARMACI_SOLO_ATTIVI=true (post-8c CP1),
-  // the refetched farmaci list no longer includes the target; the
-  // subsequent rebuild drops its doses from the plan. Orari rows
-  // remain in IDB for Log Fase 3 consultation — their refetch
-  // returns them, but planBuilder ignores orphaned orari whose
-  // farmaco_id is not in farmaci.
+  // Soft-delete invariant (§6.67): deleteFarmaco sets attivo=0, and its rows and
+  // its log stay. The list on screen holds the active ones only.
 
   // §6.102 (CP6 Sessione 8d-A-continue): signature generalized from
   // `{farmaci, orari}` (both required) to `{profilo?, farmaci?, orari?}`
   // (all optional, stateRef fallback) to enable proactive coherence
-  // defence for updateProfilo (§6.95 pattern, AMB-8d.D). Retrocompat
-  // for the farmaci thunks (addFarmaco/updateFarmaco/deleteFarmaco):
-  // they keep passing `{farmaci, orari}`, and `profilo` now reads from
-  // stateRef via the fallback — this is correct because those thunks
-  // do not mutate the profilo.
-  async function rebuildPlanFromFresh({ profilo, farmaci, orari } = {}) {
+  // defence for updateProfilo (§6.95 pattern, AMB-8d.D). The reread of the
+  // list passes `{farmaci, orari}`, and `vale`: false when a save, or a newer
+  // list, has made them old by the time the log is read.
+  async function rebuildPlanFromFresh({ profilo, farmaci, orari, vale = () => true } = {}) {
     const state = getState();
     const targetProfilo = profilo ?? state.profiloAttivo;
     if (!targetProfilo) return;
@@ -1293,6 +1466,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const startDate = addDays(today, -PLAN_DAYS_BEFORE);
     const endDate = addDays(today, PLAN_DAYS_AFTER);
     const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
+    if (!vale()) return;
     raccogliStatoCopia({ dispatch, repo });
     const plan = buildMultiDayPlan({
       profilo: targetProfilo,
@@ -1308,128 +1482,112 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     });
   }
 
-  async function addFarmaco(farmacoData, orari) {
-    // BUG-l F14 post-commit best-effort: commit and post-commit refresh are
-    // separated. A successful withTransaction means the farmaco IS persisted,
-    // so we MUST return {ok:true}; a failure in the post-commit refresh
-    // (refetch / rebuildPlan / reschedule) is surfaced as a non-fatal warning
-    // but never reports the save as failed (which caused silent duplicates).
-    let newId;
+  /**
+   * @param {number|null} id null for a new farmaco
+   * @param {object} farmacoData what the form holds
+   * @param {object[]} [orari] absent: the rows the farmaco has now
+   * @param {{id: string, n: number}} [invio] the sign of the form: the same code
+   *   at every "Salva" of it, and the number of this one
+   * @returns {Promise<{ok: true, id: number}
+   *   | {ok: false, esito: string, causa: string|null, motivo: string|null, farmacoId?: number, testo: string}>}
+   */
+  async function salvaFarmaco(id, farmacoData, orari, invio) {
+    const stato = getState();
+    const farmaci = stato.farmaci ?? [];
+    const segno = invio ?? { id: defaultNewId(), n: 1 };
+    // What the form does not show stays as it is.
+    const farmaco = { ...farmaci.find((f) => f.id === id), ...farmacoData, attivo: 1 };
+    const righe = Array.isArray(orari) ? orari : (stato.orari ?? []).filter((o) => o.farmaco_id === id);
+    const scheda = schede.get(segno.id) ?? { noti: farmaci.map((f) => f.id), nomi: [] };
+    scheda.nomi = [...scheda.nomi.filter((n) => n !== farmaco.nome), farmaco.nome];
+    schede.set(segno.id, scheda);
+
+    const inviataMs = Date.now();
+    salvataggi += 1;
+    let scritto;
     try {
-      await repo.withTransaction('rw', ['farmaci', 'orari_base'], async () => {
-        newId = await repo.addFarmaco({ ...farmacoData, attivo: 1 });
-        if (Array.isArray(orari) && orari.length > 0) {
-          await repo.replaceOrariForFarmaco(newId, orari);
-        }
-      });
+      scritto = await repo.salvaFarmaco({ id, farmaco, orari: righe, invio: segno });
     } catch (err) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'repo',
-          severity: err?.severity ?? 'error',
-          code: err?.code,
-          message: err?.message ?? 'Errore nel salvataggio farmaco',
-        },
-      });
-      return { ok: false };
+      const fatti = fattiDelFallimento(err);
+      // SENTINEL_FO_SEGNA_INCERTO -- before the reread, which may settle it. An
+      // earlier doubt on the same form stays: a "Salva" that did not leave says
+      // nothing of the one that did.
+      if (fatti.esito === ESITI_SALVA.NON_SI_SA) {
+        const record = {
+          codice: segno.id,
+          nome: farmaco.nome,
+          nomi: scheda.nomi,
+          farmaco_id: id,
+          noti: scheda.noti,
+          impronta: improntaScheda(farmaco, righe),
+          inviata_ms: inviataMs,
+          stato: STATI_INCERTO.ATTESA,
+        };
+        impostaIncerti([...incerti.filter((r) => r.codice !== segno.id), record]);
+      }
+      seguiIlFallimento(err, fatti, segno.id);
+      // SENTINEL_FO_DUBBIO_DI_PRIMA -- this "Salva" did not leave, but an earlier
+      // one of the same form did and may have been written: "Non salvato" would
+      // send the person to add the farmaco a second time.
+      const forseScritto = incerti.some(
+        (r) => r.codice === segno.id && [STATI_INCERTO.ATTESA, STATI_INCERTO.SALVATO].includes(r.stato)
+      );
+      const detto = fatti.causa === 'offline' && forseScritto
+        ? { ...fatti, esito: ESITI_SALVA.NON_SI_SA }
+        : fatti;
+      return { ok: false, ...detto, testo: testoSalvaNonRiuscito(detto) };
     }
-    try {
-      const [farmaci, orariAll] = await Promise.all([
-        repo.getFarmaci({ soloAttivi: GET_FARMACI_SOLO_ATTIVI }),
-        repo.getAllOrari(),
-      ]);
-      dispatch({ type: 'SET_FARMACI', payload: farmaci });
-      dispatch({ type: 'SET_ORARI', payload: orariAll });
-      await rebuildPlanFromFresh({ farmaci, orari: orariAll });
-      maybeReschedule(getState()); // §6.126 trigger 5.4 (addFarmaco)
-    } catch (postErr) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'repo',
-          severity: 'warning',
-          code: postErr?.code,
-          message: postErr?.message ?? 'Farmaco salvato; aggiornamento vista non riuscito',
-        },
-      });
-    }
-    return { ok: true, id: newId };
+
+    salvataggi += 1;
+    const salvato = scritto.farmaco;
+    // SENTINEL_FO_DUBBIO_SUPERATO -- the person has saved it: what an earlier
+    // record said of this form, or of this farmaco, or "va aggiunto di nuovo" for
+    // this name, would now send them to do it twice.
+    dimenticaIncerti((r) =>
+      r.codice === segno.id ||
+      r.farmaco_id === salvato.id ||
+      (r.stato === STATI_INCERTO.DA_RIFARE && nomeUguale(r.nome, salvato.nome))
+    );
+    const adesso = getState();
+    const altri = adesso.farmaci ?? [];
+    const conLui = altri.some((f) => f.id === salvato.id)
+      ? altri.map((f) => (f.id === salvato.id ? salvato : f))
+      : [...altri, salvato];
+    mostraElenco(
+      conLui.filter((f) => f.attivo !== 0),
+      [...(adesso.orari ?? []).filter((o) => o.farmaco_id !== salvato.id), ...scritto.orari]
+    );
+    rileggiElenco();
+    return { ok: true, id: salvato.id };
   }
 
-  async function updateFarmaco(id, patch, orari) {
-    // BUG-l F14 post-commit best-effort: see addFarmaco. Commit success must
-    // return {ok:true}; post-commit refresh failure is a non-fatal warning.
-    try {
-      await repo.withTransaction('rw', ['farmaci', 'orari_base'], async () => {
-        await repo.updateFarmaco(id, patch);
-        if (Array.isArray(orari)) {
-          // Accept empty array (wipe all orari) for contract completeness;
-          // the form UX prevents this but the repo supports it.
-          await repo.replaceOrariForFarmaco(id, orari);
-        }
-      });
-    } catch (err) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'repo',
-          severity: err?.severity ?? 'error',
-          code: err?.code,
-          message: err?.message ?? 'Errore nell\'aggiornamento farmaco',
-        },
-      });
-      return { ok: false };
-    }
-    try {
-      const [farmaci, orariAll] = await Promise.all([
-        repo.getFarmaci({ soloAttivi: GET_FARMACI_SOLO_ATTIVI }),
-        repo.getAllOrari(),
-      ]);
-      dispatch({ type: 'SET_FARMACI', payload: farmaci });
-      dispatch({ type: 'SET_ORARI', payload: orariAll });
-      await rebuildPlanFromFresh({ farmaci, orari: orariAll });
-      maybeReschedule(getState()); // §6.126 trigger 5.5 (updateFarmaco)
-    } catch (postErr) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'repo',
-          severity: 'warning',
-          code: postErr?.code,
-          message: postErr?.message ?? 'Farmaco aggiornato; aggiornamento vista non riuscito',
-        },
-      });
-    }
-    return { ok: true };
+  async function addFarmaco(farmacoData, orari, invio) {
+    return salvaFarmaco(null, farmacoData, orari, invio);
   }
 
+  async function updateFarmaco(id, patch, orari, invio) {
+    return salvaFarmaco(id, patch, orari, invio);
+  }
+
+  /** Soft delete (§6.67). A farmaco already deleted is deleted: no error. */
   async function deleteFarmaco(id) {
-    // Soft-delete (§6.67): repo sets attivo=0, log rows untouched.
-    // No explicit transaction — single write, atomic at the row level.
+    salvataggi += 1;
     try {
       await repo.deleteFarmaco(id);
-      const [farmaci, orariAll] = await Promise.all([
-        repo.getFarmaci({ soloAttivi: GET_FARMACI_SOLO_ATTIVI }),
-        repo.getAllOrari(),
-      ]);
-      dispatch({ type: 'SET_FARMACI', payload: farmaci });
-      dispatch({ type: 'SET_ORARI', payload: orariAll });
-      await rebuildPlanFromFresh({ farmaci, orari: orariAll });
-      maybeReschedule(getState()); // §6.126 trigger 5.6 (deleteFarmaco)
-      return { ok: true };
     } catch (err) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'repo',
-          severity: err?.severity ?? 'error',
-          code: err?.code,
-          message: err?.message ?? 'Errore nell\'eliminazione farmaco',
-        },
-      });
-      return { ok: false };
+      const fatti = fattiDelFallimento(err);
+      seguiIlFallimento(err, fatti, `elimina-${id}`);
+      return { ok: false, ...fatti, testo: testoEliminaNonRiuscito(fatti) };
     }
+    salvataggi += 1;
+    dimenticaIncerti((r) => r.farmaco_id === id);
+    const stato = getState();
+    mostraElenco(
+      (stato.farmaci ?? []).filter((f) => f.id !== id),
+      (stato.orari ?? []).filter((o) => o.farmaco_id !== id)
+    );
+    rileggiElenco();
+    return { ok: true };
   }
 
   // AMB-8b.D / F3: thin wrapper that resolves id -> profilo via
@@ -1653,8 +1811,10 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // Defensive prompt clear before re-init (any open prompt is now
       // semantically stale — its entryKey no longer resolves).
       dispatch({ type: 'DISMISS_PROMPT' });
-      // S2a: the outcomes go with the data they were about.
+      // S2a: the outcomes go with the data they were about. So do the saves whose
+      // outcome was not known.
       esiti.sostituisci({});
+      dimenticaIncerti(() => true);
       await init();
       return { ok: true };
     } catch (err) {
@@ -1696,6 +1856,8 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     addFarmaco,
     updateFarmaco,
     deleteFarmaco,
+    hoLettoSalvataggio,
+    rileggiSalvataggi,
     presa,
     salta,
     sospendi,

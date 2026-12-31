@@ -40,6 +40,11 @@ export const ATTESA_RILETTURA_MS = 5_000;
 export const MARGINE_NON_REGISTRATA_MS = 60_000;
 export const RILETTURA_THROTTLE_MS = 60_000;
 
+// RILETTURA_ELENCO_MS -- how often the list of the farmaci is read again while
+// the end of a save is not known. Not the minute of the registrations: in a
+// minute the person adds the farmaco a second time (Roberto, 2026-12-31).
+export const RILETTURA_ELENCO_MS = 15_000;
+
 // SENTINEL_S2B_N_PROVVISORIO
 // S2b, condition 5 (decision 2 of S2; decision 15 of 2026-12-23): past T + n a
 // dose that is not registered is no longer proposed "da prendere" nor "da

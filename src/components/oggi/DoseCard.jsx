@@ -100,8 +100,10 @@
 //   - Enum-aligned token keys from CP1 rename (§6.28): cardBg/cardBorder
 //     now index as {presa, prossima, in_attesa, in_ritardo, saltata, sospesa}.
 //
-// Repeated taps: the buttons that register a dose or open the sheet of a dose
-// taken carry `data-tocco`, read by hooks/useToccoRipetuto.js.
+// Repeated taps: the buttons that register a dose, and every button that opens
+// a sheet or a clock from which a second tap on the same point could register
+// one, carry `data-tocco`, read by hooks/useToccoRipetuto.js.
+// SENTINEL_FO_TOCCO_APRE
 // ============================================================
 
 import {
@@ -398,6 +400,7 @@ export function DoseCard({
             <button
               type="button"
               onClick={(e) => onSaltataTap(entry, e.currentTarget)}
+              data-tocco="apre"
               aria-label="Modifica dose saltata"
               className="inline-flex items-center gap-0.5 mt-0.5 cursor-pointer active:scale-95 transition-transform bg-transparent border-0 p-0"
               style={{ borderBottom: `1px dashed ${t.red}` }}
@@ -431,6 +434,7 @@ export function DoseCard({
             <button
               type="button"
               onClick={(e) => onSospesaTap(entry, e.currentTarget)}
+              data-tocco="apre"
               aria-label="Modifica dose sospesa"
               className="inline-flex items-center gap-0.5 mt-0.5 cursor-pointer active:scale-95 transition-transform bg-transparent border-0 p-0"
               style={{ borderBottom: `1px dashed ${t.sospesaTx}` }}
@@ -578,6 +582,7 @@ export function DoseCard({
               text={t.gapTx}
               border={t.gapTx}
               onClick={(e) => onGapTap(entry, e?.currentTarget)}
+              tocco="apre"
             />
           ) : (
             <Badge
@@ -694,6 +699,7 @@ export function DoseCard({
             <button
               type="button"
               onClick={(e) => onSaltataTap(entry, e.currentTarget)}
+              data-tocco="apre"
               aria-label="Modifica dose saltata"
               className="flex-shrink-0 w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-90 cursor-pointer"
               style={{
@@ -721,6 +727,7 @@ export function DoseCard({
             <button
               type="button"
               onClick={(e) => onSospesaTap(entry, e.currentTarget)}
+              data-tocco="apre"
               aria-label="Modifica dose sospesa"
               className="flex-shrink-0 w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-90 cursor-pointer"
               style={{
@@ -750,6 +757,7 @@ export function DoseCard({
                 <button
                   type="button"
                   onClick={(e) => onAltro(entry, e.currentTarget)}
+                  data-tocco="apre"
                   aria-label="Altre opzioni"
                   className="flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-all active:scale-90"
                   style={{
@@ -863,6 +871,7 @@ export function DoseCard({
                 <button
                   type="button"
                   onClick={(e) => onRegistra(entry, e.currentTarget)}
+                  data-tocco="apre"
                   className="px-3 py-2 rounded-lg text-sm font-semibold"
                   style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
                   data-testid="registra-da-registrare"
@@ -874,6 +883,7 @@ export function DoseCard({
                 <button
                   type="button"
                   onClick={(e) => onRegistraConOra(entry, esito, e.currentTarget)}
+                  data-tocco="apre"
                   className="px-3 py-2 rounded-lg text-sm font-semibold"
                   style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
                   data-testid="esito-registra-con-ora"
@@ -917,6 +927,7 @@ export function DoseCard({
               <button
                 type="button"
                 onClick={(e) => onRegistra(entry, e.currentTarget)}
+                data-tocco="apre"
                 className="px-3 py-2 rounded-lg text-sm font-semibold"
                 style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
                 data-testid="registra-da-registrare"

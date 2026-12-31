@@ -13,12 +13,16 @@ import { IconChevron } from './Icons.jsx';
  *   border: string,
  *   icon?: React.ReactNode,
  *   onClick?: (e: React.MouseEvent) => void,
+ *   tocco?: string,
  * }} props
+ *
+ * `tocco`: what the tap does, for hooks/useToccoRipetuto.js.
  */
-export function TapBadge({ label, bg, text, border, icon, onClick }) {
+export function TapBadge({ label, bg, text, border, icon, onClick, tocco }) {
   return (
     <button
       onClick={onClick}
+      data-tocco={tocco}
       className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-semibold whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
       style={{
         background: bg,

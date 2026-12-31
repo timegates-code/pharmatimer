@@ -3,10 +3,11 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- pt-difetti1, registrare e annullare una dose
-2026-12-30: voce 13 della coda, chiusa; niente deploy, sul Mini resta `d1506fe`.
-Piano, decisioni e fermate: `~/pt-uscite/pt-f1-difetti1.md` e
-`pt-fermata-difetti1.md`. Prossimo scope: la voce 14.
+## Ultima sessione -- pt-difetti2, farmaci e orari, prima parte
+2026-12-31: della voce 14 la causa 4 e il doppio tocco; niente deploy, sul Mini
+resta `d1506fe`. Piano, decisioni e fermate: `~/pt-uscite/pt-f1-difetti2.md` e
+`pt-fermata-difetti2.md`. Prossimo scope: il resto della voce 14, da
+`pt-chiusura-difetti2.md`.
 
 ## In esercizio
 - 28/12, 21:55: `d1506fe`, bundle `index-B6Jklqbw`. Ritorno, se servisse:
@@ -28,7 +29,7 @@ prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
    reali dalla presa contro 450, e col canale anche ad app chiusa. Oggi
    irraggiungibile: **va chiuso prima che entri un farmaco a intervallo con
    un minimo.** Rimedio non deciso; la sonda diventa un pin, rosso prima.
-14. [aperta] **Farmaci e orari**: cause 4, 7 e 14.
+14. [aperta] **Farmaci e orari**: cause 7 e 14, decisioni 8 e 9 del 31/12.
 15. [aperta] **Quello che si vede e vero**: cause 5, 6 e 10.
 16. [aperta] **Il calcolo delle ore**: cause 8, 9, 15, 16, 17 e resto della 1.
     Prima del primo farmaco a intervallo: fino ad allora nessuno vero.
@@ -71,15 +72,13 @@ prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
   nomina sedi diverse da quelle della propria sorgente. Rilievo di MISURA.
 
 ### Minori, aperti e non urgenti
-- [aperta] **Il gate vicino al suo limite** (dec. 4 del 14/11): Studio 558 s il
-  30/12 su 1200 di un comando; in CI 60 min, mutazioni 551-901 s il 26/12.
+- [aperta] **Il gate vicino al suo limite** (dec. 4 del 14/11): Studio 661 s il
+  31/12 su 1200 di un comando; in CI 60 min, mutazioni 551-901 s il 26/12.
 - [aperta] `/api/health` dice `"version":"0.1.0"` a `0.7.7`: cablato nel router.
 - [aperta] Tre riaperture della PWA non hanno raggiunto il Mini, la quarta si.
   Se ricapita: `api.out.log` e un curl dallo Studio.
 - [aperta] I due typedef `LogAssunzione` divergono sull'opzionalita
   (`IRepository.js`, `types.js`): non e sul filo, dichiarato nel test S3.
-- [aperta] `OrariBulkPayload._validate_bulk` (`models/orario.py` :106) non
-  verifica `tipo_frequenza='fisso_date'` con `data_specifica` valorizzata.
 - [aperta] `UP042` in ignore in `backend/pyproject.toml`: il Mini gira python
   3.13.12, si puo passare a `StrEnum`, wire-neutro.
 - [aperta] `src/main.jsx` cita un seed disabilitato; `result.seeded` e falso.

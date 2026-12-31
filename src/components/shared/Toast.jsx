@@ -3,7 +3,7 @@
 // ============================================================
 //
 // §6.176: reads `state.toast` from AppContext via `selectToast` and
-// renders a fixed-position pill at the top-center of the viewport.
+// renders a fixed-position strip at the top of the viewport.
 // Mounted once at the App.jsx level (inside ThemedShell, sopra
 // `<Routes>`) so it survives navigation Oggi ↔ Config without
 // re-mount cycles.
@@ -16,7 +16,9 @@
 //
 // Stile (Q-UX.5):
 //   - bg `t.greenBg`, border 1px `t.greenTx`, text `t.greenTx`.
-//   - max-width 90vw mobile / 480px desktop.
+//   - as wide as the screen, 12 px of margin a side, 480 px at most: placed at
+//     `left: 50%` it could take only half of it, five lines on a phone
+//     (Roberto, 2026-12-31).
 //   - z-index 50 — sopra sticky header (z-30) / date separator (z-20)
 //     / nav bar (z-30); sotto i drawer modali (z-50 with backdrop —
 //     ma il drawer si chiude prima del toast trigger CP5 commitSave,
@@ -58,14 +60,16 @@ export default function Toast() {
       role="status"
       aria-live="polite"
       onClick={() => actions.dismissToast()}
-      className="fixed left-1/2 -translate-x-1/2 px-4 py-3 rounded-lg text-sm font-medium cursor-pointer select-none"
+      className="fixed inset-x-3 mx-auto px-4 py-3 rounded-lg font-medium cursor-pointer select-none"
       style={{
+        fontSize: 16,
+        lineHeight: 1.35,
         top: 'calc(env(safe-area-inset-top, 0px) + 12px)',
         background: t.greenBg,
         color: t.greenTx,
         border: `1px solid ${t.greenTx}`,
         boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-        maxWidth: 'min(90vw, 480px)',
+        maxWidth: 480,
         zIndex: 50,
       }}
     >

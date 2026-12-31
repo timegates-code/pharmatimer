@@ -416,6 +416,11 @@ Il perno e la **catena repository**, in `src/data/repository/`:
   `DB_VERSION 5`.
 - `ApiRepository.js` -- FastAPI via `apiClient.js`. Per composizione tiene un
   LocalRepository come delegate per profili e impostazioni.
+- `salvaFarmacoMini.js` -- un farmaco coi suoi orari in UNA richiesta, che il
+  Mini scrive tutto o niente (causa 4, 2026-12-31). Sta accanto ad
+  ApiRepository, che e bloccato, e ne usa le conversioni senza cambiarle. Lo
+  chiama solo `SyncRepository.salvaFarmaco`, che ne fa tre esiti: salvato, non
+  salvato, non si sa.
 - `SyncRepository.js` -- guardia della via di LETTURA sul percorso API
   (CS-3, Spec 14.4). Le tre letture server-backed rinfrescano lo specchio
   locale; su `DB_UNAVAILABLE` cadono sullo specchio SENZA alzare la
@@ -444,7 +449,9 @@ Stato, `src/state/`: reducer puro piu thunk. `actions.js` orchestra lo I/O
 sul repo e le transizioni via dispatch, mentre il dominio resta puro.
 `AppContext.jsx` possiede il reducer e un solo `setInterval(TICK_INTERVAL_MS)`
 che serve tick, rollover di giornata e reschedule delle notifiche; lo stesso
-handler gira su `visibilitychange` per riallineare al rientro da background.
+handler gira su `visibilitychange` per riallineare al rientro da background. Un
+secondo intervallo, `RILETTURA_ELENCO_MS`, vive solo finche non si sa come e
+finito un salvataggio (2026-12-31).
 
 Backend, `backend/pharmatimer_api/`: FastAPI, MySQL nativo con
 mysql-connector-python in pool, NESSUN ORM. Router per farmaci, orari,

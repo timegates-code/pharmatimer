@@ -56,7 +56,7 @@ import { ricalcoloAmmesso, annullamentoAmmesso } from './daRegistrare.js';
 import { restaLaProssima } from './postoDellaDose.js';
 
 // ============================================================
-// INTERNAL HELPERS (not exported)
+// INTERNAL HELPERS (not exported, but buildLogWrite)
 // ============================================================
 
 /**
@@ -81,12 +81,13 @@ const STATI_DA_PRENDERE = Object.freeze(['prevista', 'ricalcolata']);
 
 /**
  * Project a PlanEntry to its LogAssunzione shape for persistence.
- * The caller (repository.upsertLog) handles the actual write.
+ * The caller (repository.upsertLog) handles the actual write. Exported for the
+ * plan built with no request after a farmaco is saved (state/actions.js).
  *
  * @param {import('./types.js').PlanEntry} entry
  * @returns {import('./types.js').LogAssunzione}
  */
-function buildLogWrite(entry) {
+export function buildLogWrite(entry) {
   return {
     farmaco_id: entry.farmaco.id,
     data: entry.dateStr,

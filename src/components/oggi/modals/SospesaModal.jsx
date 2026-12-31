@@ -56,6 +56,7 @@ export function SospesaModal({ entry, onRipristina, onClose, triggerRef = null }
   return (
     <div
       data-testid="sospesa-modal"
+      data-tocco-dose={entry.key}
       className="fixed inset-0 z-50 flex items-end justify-center"
       style={{ background: t.modalOverlay }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
@@ -85,6 +86,7 @@ export function SospesaModal({ entry, onRipristina, onClose, triggerRef = null }
           <button
             type="button"
             onClick={() => { onRipristina(entry); onClose(); }}
+            data-tocco="registra"
             className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center justify-center gap-2"
             style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
           >

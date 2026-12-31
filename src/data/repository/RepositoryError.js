@@ -38,6 +38,12 @@ export const SEVERITY_BY_CODE = Object.freeze({
   // S2a: a registration that did not go through. It carries its outcomes
   // (`esiti`, `registrate`); the card shows them, so no banner is raised.
   REGISTRAZIONE: 'warning',
+  // A farmaco not saved, or not known to be (cause 4): it carries `esito`,
+  // `causa` and `motivo`, and the form says them. The two after it are how
+  // salvaFarmacoMini.js tells SyncRepository what the Mini answered.
+  SALVATAGGIO: 'warning',
+  ORARI_NON_CONFERMATI: 'warning',
+  RISPOSTA_ILLEGGIBILE: 'warning',
   NOT_FOUND: 'warning',
   UNAUTHORIZED: 'error',
   FORBIDDEN: 'warning',

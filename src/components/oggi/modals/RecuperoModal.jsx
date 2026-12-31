@@ -97,6 +97,7 @@ export function RecuperoModal({
   return (
     <div
       data-testid="recupero-modal"
+      data-tocco-dose={entry.key}
       className="fixed inset-0 z-50 flex items-end justify-center"
       style={{ background: t.modalOverlay }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
@@ -212,6 +213,7 @@ export function RecuperoModal({
             <button
               type="button"
               onClick={() => { onReset(entry); onClose(); }}
+              data-tocco="registra"
               className="flex-1 py-3 rounded-xl text-sm font-semibold transition-all active:scale-95"
               style={{
                 background: t.grayBg,
@@ -225,6 +227,7 @@ export function RecuperoModal({
           <button
             type="button"
             onClick={() => { onApply(entry, rec); onClose(); }}
+            data-tocco="registra"
             disabled={primaryDisabled}
             className="flex-1 py-3 rounded-xl text-sm font-semibold transition-all active:scale-95"
             style={{

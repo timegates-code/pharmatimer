@@ -23,8 +23,11 @@
 //    and getLogByRange fan out to `this.getFarmaci()`; a dynamically
 //    dispatched inherited override would double-write the mirror and tear
 //    the fallback. Here the fan-out stays raw inside `_api`.
-//  - Every other method is an explicit one-line forwarder to `_api`
-//    (27 forwarders). A completeness vitest guards against surface drift.
+//  - Every other method is an explicit one-line forwarder to `_api`. A
+//    completeness vitest guards against surface drift.
+//  - salvaFarmaco and deleteFarmaco are NOT forwarders: one request with the
+//    wait W, and one of three outcomes (cause 4, decision 3 of 2026-12-31). The
+//    request of the save is salvaFarmacoMini.js, beside the locked ApiRepository.
 //  - upsertLogsBatch is NOT a forwarder: since S2a it is the registration IN
 //    LINE (decision 1 of 2026-11-12). Nothing is queued and nothing is sent
 //    later by itself: the request goes now, with a wait W, and its outcome is
@@ -69,7 +72,9 @@ import {
   presaNellEsito,
   valoriDellaDose,
 } from "../../domain/esitoRegistrazione.js";
+import { ESITI_SALVA } from "../../domain/salvataggio.js";
 import { RepositoryError } from "./RepositoryError.js";
+import { salvaFarmacoMini } from "./salvaFarmacoMini.js";
 import { sondaRete } from "./sondaRete.js";
 import {
   leggiEsiti as leggiEsitiSalvati,
@@ -127,6 +132,25 @@ function erroreRegistrazione(esiti, registrate) {
   return err;
 }
 
+// The answers of the Mini that refuse a save, each with the cause the form
+// says. Any other failure does not say whether the farmaco was written.
+const RIFIUTI_SALVA = Object.freeze({
+  CONSTRAINT_VIOLATION: "rifiuto",
+  CONFLICT: "rifiuto",
+  GENERIC: "rifiuto",
+  NOT_FOUND: "assente",
+  UNAUTHORIZED: "accesso",
+  FORBIDDEN: "accesso",
+});
+
+/** The error of a save, or of a deletion, that is not confirmed. */
+function erroreSalvataggio(fatti) {
+  return Object.assign(
+    new RepositoryError({ code: "SALVATAGGIO", message: "Salvataggio non confermato" }),
+    fatti
+  );
+}
+
 /** The targa of an element, the identity of its gesture; null when absent. */
 function targaDi(el) {
   return el && typeof el.client_op_id === "string" && el.client_op_id !== "" ? el.client_op_id : null;
@@ -168,6 +192,8 @@ export class SyncRepository {
     this._aperte = new Map();
     // Listeners of the late outcomes of those requests.
     this._ascoltatori = new Set();
+    // The farmaci written so far: a list read before one of them is an old list.
+    this._farmaciScritti = 0;
     // SENTINEL_QZANCA_UNREACHABLE_FIELD
     // Q-ZAGARA-1=A / Q-OGIVA-6=A: the third indicator state is an
     // ORTHOGONAL latch (Spec 14.2.6 :1083), not a fourth value in the
@@ -281,16 +307,142 @@ export class SyncRepository {
     return this._local.getLogByRange(dataDa, dataA);
   }
 
-  // ---- Explicit forwarders (27) ----------------------------
+  // ==========================================================
+  // A farmaco, saved or deleted (cause 4, decision 3 of 2026-12-31)
+  // ==========================================================
+  // SENTINEL_FO_SYNC_TRE_ESITI
+  // One request, with the wait W of a registration, and one of three outcomes:
+  // done, not done, not known. "Not done" is certain only when nothing left --
+  // the browser was offline before the send -- or when the Mini answered NO;
+  // anything else is not known, and nobody may call it a failure. The contract
+  // to the state layer is in IRepository.js.
+
+  async salvaFarmaco(richiesta) {
+    return this._richiestaFarmaco(
+      () => salvaFarmacoMini(this._api, richiesta),
+      async (scritto) => {
+        // The copy of the phone follows the Mini: a phone reopened without it
+        // builds the plan from here.
+        let copia = true;
+        try {
+          await this._local.specchiaFarmaco(scritto.farmaco, scritto.orari);
+        } catch {
+          copia = false;
+        }
+        return { ...scritto, copia };
+      }
+    );
+  }
+
+  async deleteFarmaco(id) {
+    await this._richiestaFarmaco(
+      async () => {
+        try {
+          await this._api.deleteFarmaco(id);
+        } catch (err) {
+          // SENTINEL_FO_GIA_ELIMINATO -- already deleted is deleted.
+          if (!err || err.code !== "NOT_FOUND") throw err;
+        }
+      },
+      async () => {
+        try {
+          await this._local.deleteFarmaco(id);
+        } catch {
+          // The copy catches up at the next read of the Mini.
+        }
+      }
+    );
+  }
+
+  async _richiestaFarmaco(manda, dopo) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this._unreachable = true;
+      throw erroreSalvataggio({ esito: ESITI_SALVA.NON_SALVATO, causa: "offline" });
+    }
+    const riuscita = (valore) => {
+      this._unreachable = false;
+      this._timbraRisposta();
+      this._farmaciScritti += 1;
+      return dopo(valore);
+    };
+    const chiamata = Promise.resolve().then(manda);
+    const r = await conAttesa(chiamata, ATTESA_REGISTRAZIONE_MS);
+    if (r.tipo === "ok") return riuscita(r.valore);
+    if (r.tipo === "errore") throw erroreSalvataggio(this._salvataggioCaduto(r.err));
+    // SENTINEL_FO_SALVA_SCADUTA
+    // The request is still on its way: whoever asked follows it to its end.
+    this._unreachable = true;
+    const err = erroreSalvataggio({ esito: ESITI_SALVA.NON_SI_SA });
+    err.seguito = chiamata.then(
+      async (valore) => ({ esito: "salvato", ...(await riuscita(valore)) }),
+      (tardivo) => this._salvataggioCaduto(tardivo)
+    );
+    throw err;
+  }
+
+  /** What a failed request says of the farmaco: refused, half written, or unknown. */
+  _salvataggioCaduto(err) {
+    const codice = err ? err.code : undefined;
+    if (codice === "ORARI_NON_CONFERMATI") {
+      this._unreachable = err.cause?.code === "DB_UNAVAILABLE";
+      return { esito: ESITI_SALVA.ORARI_NON_CONFERMATI, farmacoId: err.farmacoId };
+    }
+    if (codice === "DB_UNAVAILABLE") this._unreachable = true;
+    else if (codice) {
+      this._unreachable = false;
+      this._timbraRisposta();
+    }
+    // SENTINEL_FO_RIFIUTO_CERTO
+    const causa = RIFIUTI_SALVA[codice] ?? null;
+    return causa === null
+      ? { esito: ESITI_SALVA.NON_SI_SA }
+      : { esito: ESITI_SALVA.NON_SALVATO, causa, motivo: err.message };
+  }
+
+  /**
+   * SENTINEL_FO_LEGGI_ELENCO
+   * The farmaci and their rows FROM THE MINI ONLY, within W: null when it does
+   * not answer, never the copy. The copy cannot say that a farmaco is not there,
+   * and whoever reads "va aggiunto di nuovo" adds it: a second farmaco, and two
+   * doses. A list that a save has made old in the meantime is null too.
+   * @returns {Promise<{farmaci: object[], orari: object[]}|null>}
+   */
+  async leggiElenco() {
+    const scritti = this._farmaciScritti;
+    const r = await conAttesa(
+      Promise.resolve().then(async () => {
+        const farmaci = await this._api.getFarmaci();
+        const orari = await Promise.all(farmaci.map((f) => this._api.getOrariByFarmaco(f.id)));
+        return { farmaci, orari: orari.flat() };
+      }),
+      ATTESA_REGISTRAZIONE_MS
+    );
+    if (r.tipo !== "ok") {
+      const codice = r.tipo === "errore" && r.err ? r.err.code : undefined;
+      if (r.tipo === "scaduta" || codice === "DB_UNAVAILABLE") this._unreachable = true;
+      else if (codice) this._unreachable = false;
+      return null;
+    }
+    this._unreachable = false;
+    this._timbraRisposta();
+    if (scritti !== this._farmaciScritti) return null;
+    try {
+      await this._local.mirrorFarmaci(r.valore.farmaci);
+      await this._local.mirrorOrari(r.valore.orari);
+      this._bumpFreshness();
+    } catch {
+      // The copy catches up at the next read of the Mini.
+    }
+    return r.valore;
+  }
+
+  // ---- Explicit forwarders ---------------------------------
   // SENTINEL_QOCT_FORWARDER_COUNT
-  // Q-QOCT-5=A: the header said 28 until CS-4 S2c-2b turned
-  // upsertLogsBatch into the write-path; the count was never decremented.
-  // MEASURED at CS-4.26: 27 `return this._api.` lines, 27 distinct names.
-  // `drainOutbox` is NOT a forwarder and does not count here.
   // Everything else delegates verbatim to the ApiRepository. Kept
   // explicit (not a Proxy) so the completeness vitest can see them and
-  // the surface stays auditable. getLogByData forwards raw (devCheck-only
-  // consumer, no mirror — scope boundary, not a deviation).
+  // the surface stays auditable. `drainOutbox` is NOT a forwarder, and since
+  // 2026-12-31 neither is `deleteFarmaco`. getLogByData forwards raw
+  // (devCheck-only consumer, no mirror — scope boundary, not a deviation).
 
   getProfili() { return this._api.getProfili(); }
   getProfiloAttivo() { return this._api.getProfiloAttivo(); }
@@ -305,7 +457,6 @@ export class SyncRepository {
   getFarmaco(id) { return this._api.getFarmaco(id); }
   addFarmaco(f) { return this._api.addFarmaco(f); }
   updateFarmaco(id, patch) { return this._api.updateFarmaco(id, patch); }
-  deleteFarmaco(id) { return this._api.deleteFarmaco(id); }
   getOrariByFarmaco(farmacoId) { return this._api.getOrariByFarmaco(farmacoId); }
   addOrario(o) { return this._api.addOrario(o); }
   updateOrario(id, patch) { return this._api.updateOrario(id, patch); }
@@ -828,8 +979,8 @@ export class SyncRepository {
   // NOT a forwarder in the sense of the block above: it delegates to
   // `_local`, not to `_api`, and `outboxCounts` is absent from
   // ApiRepository (measured). The completeness net at
-  // SyncRepository.test.js :98-106 walks ApiRepository.prototype, so it
-  // never sees this name and the count of 27 stays true.
+  // SyncRepository.test.js walks ApiRepository.prototype, so it never sees
+  // this name.
   //
   // MAY REJECT, unlike `contaAvvisi` right above: `_wrap` (LocalRepository
   // :57-64) re-throws a classified RepositoryError. A caller must NEVER

@@ -44,9 +44,10 @@ const { repoMock, archivio } = vi.hoisted(() => {
       getAllSettings: mk([{ chiave: 'notifiche_attive', valore: 1 }]),
       getLogByRange: mk([]),
       drainOutbox: mk(0),
-      withTransaction: vi.fn(async (_modo, _tabelle, operazione) => operazione()),
-      addFarmaco: vi.fn(),
-      replaceOrariForFarmaco: mk(undefined),
+      // A save is one request since decision 3 of 2026-12-31, and it gives back
+      // what it wrote.
+      salvaFarmaco: vi.fn(),
+      leggiElenco: vi.fn(async () => ({ farmaci: archivio.farmaci, orari: archivio.orari })),
     },
   };
 });
@@ -63,6 +64,13 @@ function Sonda({ alContesto }) {
     alContesto(contesto);
   }, [contesto, alContesto]);
   return null;
+}
+
+/** The Mini writes the farmaco, and the list holds it from then on. */
+async function scriviEutirox() {
+  archivio.farmaci = [FARMACO];
+  archivio.orari = [ORARIO];
+  return { farmaco: FARMACO, orari: [ORARIO], copia: true };
 }
 
 function armatePer(idFarmaco) {
@@ -101,11 +109,7 @@ describe('i timer di pagina si armano sullo stato applicato', () => {
   });
 
   it('un farmaco aggiunto ha la sua dose armata, senza alcun evento', async () => {
-    repoMock.addFarmaco.mockImplementation(async () => {
-      archivio.farmaci = [FARMACO];
-      archivio.orari = [ORARIO];
-      return 10;
-    });
+    repoMock.salvaFarmaco.mockImplementation(scriviEutirox);
     let contesto = null;
     render(
       <AppProvider>
@@ -144,11 +148,7 @@ describe('il calendario si pubblica sullo stato applicato', () => {
   });
 
   it('un farmaco aggiunto ripubblica il calendario con la sua dose, senza alcun evento', async () => {
-    repoMock.addFarmaco.mockImplementation(async () => {
-      archivio.farmaci = [FARMACO];
-      archivio.orari = [ORARIO];
-      return 10;
-    });
+    repoMock.salvaFarmaco.mockImplementation(scriviEutirox);
     let contesto = null;
     render(
       <AppProvider>

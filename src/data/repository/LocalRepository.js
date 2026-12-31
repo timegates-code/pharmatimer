@@ -215,6 +215,55 @@ export class LocalRepository {
     return this._wrap(() => db.farmaci.update(id, { attivo: 0 }));
   }
 
+  /**
+   * SENTINEL_FO_LOCALE_SALVA
+   * The app without a Mini: the farmaco and its rows in one real transaction,
+   * all or nothing (cause 4, decision 3 of 2026-12-31). The sign of the form is
+   * not needed here: a transaction that failed wrote nothing.
+   * @param {{id: number|null, farmaco: object, orari: object[]}} a
+   * @returns {Promise<{farmaco: object, orari: object[], copia: true}>}
+   */
+  async salvaFarmaco({ id = null, farmaco, orari }) {
+    return this._wrap(
+      () =>
+        db.transaction("rw", [db.farmaci, db.orari_base], async () => {
+          const { id: _id, ...dati } = farmaco;
+          const riga = { ...dati, attivo: 1 };
+          const numero = id === null ? await db.farmaci.add(riga) : id;
+          if (id !== null) await db.farmaci.update(id, riga);
+          await db.orari_base.where("farmaco_id").equals(numero).delete();
+          if (orari.length > 0) {
+            await db.orari_base.bulkAdd(
+              orari.map(({ id: _riga, ...o }) => ({ ...o, farmaco_id: numero }))
+            );
+          }
+          return {
+            farmaco: await db.farmaci.get(numero),
+            orari: await db.orari_base.where("farmaco_id").equals(numero).sortBy("dose_numero"),
+            copia: true,
+          };
+        }),
+      "TRANSACTION_ABORT"
+    );
+  }
+
+  /**
+   * SENTINEL_FO_SPECCHIA_FARMACO
+   * The copy of ONE farmaco the Mini has just written, with its rows and their
+   * own numbers: the plan of a phone reopened without the Mini follows it.
+   */
+  async specchiaFarmaco(farmaco, orari) {
+    return this._wrap(
+      () =>
+        db.transaction("rw", [db.farmaci, db.orari_base], async () => {
+          await db.farmaci.put({ ...farmaco, attivo: farmaco.attivo === 0 ? 0 : 1 });
+          await db.orari_base.where("farmaco_id").equals(farmaco.id).delete();
+          if (orari.length > 0) await db.orari_base.bulkPut(orari);
+        }),
+      "TRANSACTION_ABORT"
+    );
+  }
+
   // ==========================================================
   // Orari base
   // ==========================================================
@@ -734,6 +783,14 @@ export class LocalRepository {
   // the local-only path, not stubs.
   async rileggiEsiti() {
     return { esiti: [], registrate: [], risposto: false };
+  }
+
+  /** The list of the farmaci with their rows: here the phone is the truth. */
+  async leggiElenco() {
+    return {
+      farmaci: await this.getFarmaci({ soloAttivi: true }),
+      orari: await this.getAllOrari(),
+    };
   }
 
   richiestaAperta() {

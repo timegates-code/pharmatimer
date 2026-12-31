@@ -12,7 +12,9 @@
 //                        //           for auto-opened modals (RecuperoModal auto-prompt)
 //     escapeDeactivates, // optional bool, default true (CP1 v3.0.0 par.6.164):
 //                        //           pass-through to focus-trap. Set false for
-//                        //           no-skip modals (e.g. OnboardingModal).
+//                        //           no-skip modals (e.g. OnboardingModal). Or a
+//                        //           function, read at each Escape: a window whose
+//                        //           action is on its way does not close.
 //   })
 //     => { containerRef, modalProps }
 //

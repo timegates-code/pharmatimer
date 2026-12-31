@@ -127,6 +127,9 @@ function defaultNoopActions() {
     addFarmaco: async () => ({ ok: true, id: -1 }),
     updateFarmaco: async () => ({ ok: true }),
     deleteFarmaco: async () => ({ ok: true }),
+    hoLettoSalvataggio: () => {},
+    rileggiSalvataggi: () => {},
+    showToast: () => {},
     // Sessione 8d-A CP2 / §6.94 (AMB-8d.C).
     addProfilo: async () => ({ ok: true, id: -1 }),
     updateProfilo: async () => ({ ok: true }),

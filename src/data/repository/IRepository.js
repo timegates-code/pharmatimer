@@ -94,6 +94,19 @@
  * @property {(f: Farmaco) => Promise<number>}            addFarmaco
  * @property {(id: number, patch: Partial<Farmaco>) => Promise<void>} updateFarmaco
  * @property {(id: number) => Promise<void>}              deleteFarmaco
+ *           With a Mini: a farmaco already deleted is not an error, and a
+ *           failure rejects like salvaFarmaco.
+ * @property {(a: {id: number|null, farmaco: Farmaco, orari: OrarioBase[], invio: {id: string, n: number}|null}) => Promise<{farmaco: Farmaco, orari: OrarioBase[], copia: boolean}>} salvaFarmaco
+ *           A farmaco with its rows, all or nothing (cause 4). RESOLVES only
+ *           when they are written, with what was written; `copia` says the phone
+ *           holds them too. REJECTS with code SALVATAGGIO, carrying `esito`
+ *           (domain/salvataggio.js ESITI_SALVA), `causa`, `motivo`, `farmacoId`
+ *           and, for a request still on its way, `seguito`. LocalRepository and
+ *           SyncRepository carry it, the two the factory hands out; the request
+ *           to the Mini is salvaFarmacoMini.js, beside ApiRepository.
+ * @property {() => Promise<{farmaci: Farmaco[], orari: OrarioBase[]}|null>} leggiElenco
+ *           The list from its one truth, never from a copy; null when the Mini
+ *           did not answer.
  *
  * // --- Orari base ---
  * @property {(farmacoId: number) => Promise<OrarioBase[]>} getOrariByFarmaco

@@ -148,7 +148,7 @@ def test_put_orari_fisso_date_roundtrip(
 ) -> None:
     """T5: PUT fisso_date 2 date x 2 dosi (assoluto) -> round-trip + ORDER BY data,dose."""
     token, owner_id = seed_owner_test
-    farmaco_id = insert_test_farmaco(utente_id=owner_id, nome="FissoDate")
+    farmaco_id = insert_test_farmaco(utente_id=owner_id, nome="FissoDate", tipo_frequenza="fisso_date")
     payload = [
         _orario_assoluto(1, "2026-07-02", ora_prevista="08:00:00"),
         _orario_assoluto(2, "2026-07-02", ora_prevista="20:00:00"),
@@ -283,7 +283,7 @@ def test_put_orari_fisso_date_variable_kd_roundtrip(
     Pre-rilassamento questo payload dava 422 (Pattern S, M costante). Lista piatta: 200.
     """
     token, owner_id = seed_owner_test
-    farmaco_id = insert_test_farmaco(utente_id=owner_id, nome="VarKd")
+    farmaco_id = insert_test_farmaco(utente_id=owner_id, nome="VarKd", tipo_frequenza="fisso_date")
     payload = [
         _orario_assoluto(1, "2026-07-01", ora_prevista="08:00:00"),
         _orario_assoluto(1, "2026-07-02", ora_prevista="08:00:00"),

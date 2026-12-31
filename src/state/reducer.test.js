@@ -56,6 +56,9 @@ describe('reducer — stato iniziale', () => {
       // Answer to the stop of 2026-12-30: the prese of the doses that left the
       // plan, for the rules 2 and 3 of domain/postoDellaDose.js.
       preseUscite: [],
+      // Decision 3 of 2026-12-31: the saves of a farmaco whose outcome is not
+      // known. The RED of this pin was SEEN before this line: one field more.
+      salvataggiIncerti: [],
       // Decision 8 of 2026-12-30: the list of the prese is gone, a presa is
       // undone from its own card and never as "the last one".
       error: null,

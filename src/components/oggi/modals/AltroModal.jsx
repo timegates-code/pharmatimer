@@ -164,6 +164,9 @@ export function AltroModal({
               <button
                 type="button"
                 onClick={() => setMode('timepick')}
+                // The clock that opens with the hour already written has its
+                // confirmation lit; the empty one waits for the next tap.
+                data-tocco={iniziale ? 'apre' : undefined}
                 className="w-full py-3 rounded-xl text-sm font-semibold transition-all active:scale-95 flex items-center gap-3 px-4"
                 style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
               >

@@ -685,6 +685,110 @@ export function testoToccoRipetuto(farmacoNome) {
 }
 
 /* ============================================================
+ * Salvare un farmaco -- cause 4, decision 3 of 2026-12-31, the texts of F1
+ * section 5 and point l of its answer.
+ * SENTINEL_FO_TESTI_SALVA
+ * ------------------------------------------------------------
+ * After "Salva" the form says one of three things, never a false one: saved,
+ * not saved, not known. "Riprova" never appears for a farmaco that may already
+ * be written.
+ * ============================================================ */
+
+export const SALVA_AZIONE = 'Salva';
+export const SALVA_IN_CORSO = 'Salvo...';
+export const ELIMINA_AZIONE = 'Elimina';
+export const ELIMINA_IN_CORSO = 'Elimino...';
+export const FARMACO_SENZA_ORARI = 'Senza orari: non compare in Oggi. Toccalo per completarlo.';
+
+/** The strip after a save that went through. */
+export function testoModificaSalvata(nome) {
+  return `${testoPresente(nome) ? nome : 'Farmaco'}: modifica salvata.`;
+}
+
+const NON_SI_SA_SALVATO =
+  'Non so se \u00e8 stato salvato: il Mini non ha risposto. I dati sono ancora qui. Se tocchi di nuovo Salva non nasce un secondo farmaco.';
+const NON_SI_SA_E_SENZA_RETE =
+  'Non so se \u00e8 stato salvato: il Mini non ha risposto, e adesso il telefono non \u00e8 in rete. Controlla la connessione, poi tocca Salva: non nasce un secondo farmaco.';
+const ORARI_NON_CONFERMATI =
+  'Il farmaco \u00e8 sul Mini, i suoi orari no. Tocca di nuovo Salva per mandarli.';
+const NON_SI_SA_ELIMINATO =
+  'Non so se \u00e8 stato eliminato: il Mini non ha risposto. Puoi toccare di nuovo Elimina: se era gi\u00e0 eliminato non cambia niente.';
+const ACCESSO_PERSO = 'Il Mini non riconosce pi\u00f9 questo telefono: serve un nuovo accesso.';
+
+/** The reason the Mini gives, without the path of the field a 422 puts before it. */
+function motivoDelMini(motivo) {
+  if (!testoPresente(motivo)) return null;
+  const pulito = motivo.replace(/^body(?:\.\w+)*:\s*/, '').replace(/^Value error,\s*/, '').trim();
+  return pulito === '' ? null : pulito;
+}
+
+/**
+ * What the form says after a "Salva" that is not confirmed.
+ * @param {{esito?: string, causa?: string|null, motivo?: string|null}} fatti
+ */
+export function testoSalvaNonRiuscito({ esito, causa, motivo } = {}) {
+  if (esito === 'non_si_sa' && causa === 'offline') return NON_SI_SA_E_SENZA_RETE;
+  if (esito === 'non_si_sa') return NON_SI_SA_SALVATO;
+  if (esito === 'orari_non_confermati') return ORARI_NON_CONFERMATI;
+  if (causa === 'offline') {
+    return 'Non salvato. Il telefono non \u00e8 in rete: controlla la connessione, poi tocca Salva.';
+  }
+  if (causa === 'assente') return 'Non salvato. Questo farmaco non \u00e8 pi\u00f9 sul Mini: \u00e8 stato eliminato.';
+  if (causa === 'accesso') return `Non salvato. ${ACCESSO_PERSO}`;
+  if (causa === 'rifiuto') {
+    const perche = motivoDelMini(motivo);
+    return perche
+      ? `Non salvato. Il Mini non ha accettato i dati: ${perche}`
+      : 'Non salvato. Il Mini non ha accettato i dati.';
+  }
+  return "Non salvato. Il telefono non riesce a scrivere i dati. Libera un po' di spazio, poi tocca di nuovo Salva.";
+}
+
+/**
+ * What the window says after an "Elimina" that is not confirmed. Offline it does
+ * not say "Non eliminato": an earlier tap, with no answer, may have done it.
+ */
+export function testoEliminaNonRiuscito({ esito, causa, motivo } = {}) {
+  if (esito === 'non_si_sa') return NON_SI_SA_ELIMINATO;
+  if (causa === 'offline') {
+    return 'Il telefono non \u00e8 in rete: controlla la connessione, poi tocca di nuovo Elimina.';
+  }
+  if (causa === 'accesso') return `Non eliminato. ${ACCESSO_PERSO}`;
+  if (causa === 'rifiuto') {
+    const perche = motivoDelMini(motivo);
+    return perche ? `Non eliminato. Il Mini non lo ha accettato: ${perche}` : 'Non eliminato. Il Mini non lo ha accettato.';
+  }
+  return "Non eliminato. Il telefono non riesce a scrivere i dati. Libera un po' di spazio, poi tocca di nuovo Elimina.";
+}
+
+/**
+ * The line of the list for a save whose outcome was not known. TOTAL: null for a
+ * record that is not one.
+ * @param {{nome?: string, stato?: string, farmaco_id?: number|null}|null|undefined} r
+ */
+export function testoSalvataggioIncerto(r) {
+  if (!r || !testoPresente(r.nome)) return null;
+  const nuovo = r.farmaco_id == null;
+  if (r.stato === 'attesa') {
+    return nuovo
+      ? `Non so ancora se ${r.nome} \u00e8 stato salvato. Rileggo l'elenco appena il Mini risponde.`
+      : `Non so ancora se le modifiche a ${r.nome} sono state salvate. Rileggo l'elenco appena il Mini risponde.`;
+  }
+  if (r.stato === 'salvato') {
+    return nuovo ? `${r.nome} \u00e8 stato salvato.` : `Le modifiche a ${r.nome} sono state salvate.`;
+  }
+  if (r.stato === 'da_rifare') {
+    return nuovo
+      ? `${r.nome} non \u00e8 stato salvato: va aggiunto di nuovo.`
+      : `Le modifiche a ${r.nome} non sono state salvate: vanno rifatte.`;
+  }
+  if (r.stato === 'assente') {
+    return `${r.nome} non \u00e8 pi\u00f9 nell'elenco: le modifiche non sono state salvate.`;
+  }
+  return null;
+}
+
+/* ============================================================
  * Stato del canale dei promemoria ad app chiusa -- passo 4 del client
  * (STATO_CORRENTE.md, "Il commit B del client"). La decisione e di
  * domain/statoCanale.js; qui solo come lo si dice.

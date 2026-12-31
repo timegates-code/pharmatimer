@@ -45,6 +45,9 @@ import {
   testoGiornoPresa,
   testoVieneDopo,
   testoToccoRipetuto,
+  testoSalvaNonRiuscito,
+  testoEliminaNonRiuscito,
+  testoSalvataggioIncerto,
 } from './testi.js';
 import {
   testoAvvisoIntervalloMinimo,
@@ -480,6 +483,57 @@ describe('registrare e annullare -- testi', () => {
       expect(annullo({ esito: 'in_corso' }, op).etichetta).toBe('Registrazione in corso\u2026');
       expect(annullo({ esito: 'non_registrata', causa: 'mini' }, op).etichetta).toBe('Non registrata');
     }
+  });
+});
+
+// ============================================================
+// Salvare ed eliminare un farmaco: decisione 3 del 31/12/2026, testi di F1.
+// ============================================================
+describe('salvare un farmaco -- testi', () => {
+  const OGNI_ESITO = [
+    { esito: 'non_si_sa' }, { esito: 'non_si_sa', causa: 'offline' }, { esito: 'orari_non_confermati' },
+    ...['offline', 'rifiuto', 'assente', 'accesso', 'telefono'].map((causa) => ({ esito: 'non_salvato', causa, motivo: 'no' })),
+  ];
+
+  it('solo un rifiuto certo dice Non salvato, e un esito che non si sa non lo dice mai', () => {
+    for (const fatti of OGNI_ESITO) {
+      expect(testoSalvaNonRiuscito(fatti).startsWith('Non salvato.')).toBe(fatti.esito === 'non_salvato');
+    }
+    expect(testoSalvaNonRiuscito({ esito: 'non_si_sa' })).toMatch(/^Non so se è stato salvato/);
+    expect(testoEliminaNonRiuscito({ esito: 'non_si_sa' })).toMatch(/^Non so se è stato eliminato/);
+  });
+
+  it('eliminare senza rete non dice Non eliminato: un tocco di prima puo averlo eliminato', () => {
+    const testo = testoEliminaNonRiuscito({ esito: 'non_salvato', causa: 'offline' });
+    expect(testo).toMatch(/non è in rete/);
+    expect(testo).not.toMatch(/non eliminato/i);
+    expect(testoEliminaNonRiuscito({ esito: 'non_salvato', causa: 'rifiuto' })).toMatch(/^Non eliminato\./);
+  });
+
+  it('nessun testo dice Riprova: per un farmaco che forse c e gia farebbe il doppione', () => {
+    const tutti = OGNI_ESITO.flatMap((f) => [testoSalvaNonRiuscito(f), testoEliminaNonRiuscito(f)]);
+    for (const testo of tutti) expect(testo).not.toMatch(/riprova/i);
+  });
+
+  it('il motivo del Mini si legge senza il percorso del campo', () => {
+    const rifiuto = (motivo) => testoSalvaNonRiuscito({ esito: 'non_salvato', causa: 'rifiuto', motivo });
+    expect(rifiuto('body: Value error, un farmaco ha almeno un orario')).toBe(
+      'Non salvato. Il Mini non ha accettato i dati: un farmaco ha almeno un orario',
+    );
+    expect(rifiuto('body.orari.0.ora_prevista: Field required')).toBe(
+      'Non salvato. Il Mini non ha accettato i dati: Field required',
+    );
+    expect(rifiuto('Il 30/12/2026 è già passato: scegli un altro giorno.')).toBe(
+      'Non salvato. Il Mini non ha accettato i dati: Il 30/12/2026 è già passato: scegli un altro giorno.',
+    );
+    expect(rifiuto(null)).toBe('Non salvato. Il Mini non ha accettato i dati.');
+  });
+
+  it('la riga dell elenco: in attesa per una modifica parla delle modifiche; un record rotto non si mostra', () => {
+    expect(testoSalvataggioIncerto({ nome: 'Medrol 16mg', stato: 'attesa', farmaco_id: 7 })).toBe(
+      "Non so ancora se le modifiche a Medrol 16mg sono state salvate. Rileggo l'elenco appena il Mini risponde.",
+    );
+    for (const rotto of [null, {}, { nome: 'x', stato: 'boh' }]) expect(testoSalvataggioIncerto(rotto)).toBeNull();
   });
 });
 

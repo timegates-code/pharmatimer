@@ -152,6 +152,7 @@ export default function RimasteSulTelefono() {
                 type="button"
                 disabled={inCorso !== null}
                 onClick={() => setDaEliminare(el)}
+                data-tocco="apre"
                 className="px-3 py-2 rounded-lg text-sm font-medium"
                 style={{ background: t.grayBg, color: t.textSecondary }}
                 data-testid="rimasta-elimina"

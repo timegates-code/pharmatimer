@@ -29,6 +29,7 @@ import {
   waitForReady,
   runAction,
 } from '../../test/renderWithRealProvider.jsx';
+import { buildTestPlan, renderWithProvider } from '../../test/renderHelpers.jsx';
 import OggiView from './OggiView.jsx';
 
 const IERI = '2026-12-29';
@@ -330,5 +331,130 @@ describe('OggiView -- annullare una presa', () => {
     expect(card.getByTestId('esito-etichetta')).toHaveTextContent('Da verificare');
     expect(card.getByTestId('esito-riga')).toHaveTextContent("Non so se l'annullamento è arrivato");
     expect(card.queryByLabelText('Registra dose presa')).toBeNull();
+  });
+});
+
+// ============================================================
+// The buttons that OPEN a sheet, a window or a choice (lacuna of the phase 1,
+// tried by the consultancy on 2026-12-31): the second tap of a double one, on
+// the same point, must not register what has come under the finger.
+// SENTINEL_FO_DOPPIO_TOCCO
+// ============================================================
+describe('OggiView -- doppio tocco sui tasti che aprono', () => {
+  const RICEVUTA = { ok: true };
+  const nonRegistrata = (key, extra = {}) => ({
+    chiave: key, farmaco_id: 1, data: key.slice(0, 10), dose_numero: Number(key.split('-').at(-1)), esito: 'non_registrata',
+    causa: 'offline', op: 'presa', presa: true, ora_tocco: `${OGGI}T08:05:00`, inviata_ms: null,
+    bersaglio: { stato: 'presa' }, ora_prevista: '08:00', ora_ricalcolata: null, gap_minuti: 0, recupero_minuti: 0, ...extra,
+  });
+
+  /** The view with one dose of 08:00 in the state asked, and every gesture spied. */
+  function monta(ora, cambi = {}, stato = {}) {
+    orologio(ora);
+    const [dose] = buildTestPlan({ dateStr: OGGI });
+    const azioni = {
+      salta: vi.fn(async () => RICEVUTA),
+      sospendi: vi.fn(async () => RICEVUTA),
+      presa: vi.fn(async () => RICEVUTA),
+      correggiAPresa: vi.fn(async () => RICEVUTA),
+      registraFuoriPiano: vi.fn(async () => RICEVUTA),
+      ripristina: vi.fn(async () => RICEVUTA),
+      recupero: vi.fn(async () => RICEVUTA),
+      eliminaRimasta: vi.fn(async () => RICEVUTA),
+    };
+    const plan = [{ ...dose, ...cambi }];
+    renderWithProvider(<OggiView />, {
+      stateOverrides: { plan, farmaci: [dose.farmaco], profiloAttivo: { id: 1, nome_profilo: 'Test' }, lastBuiltForDay: OGGI, ...stato },
+      actions: azioni,
+    });
+    return azioni;
+  }
+
+  const DOSE = `${OGGI}-1-1`;
+  const FUORI = '2026-12-27-1-1';
+  const tasto = (nome) => screen.getByRole('button', { name: nome });
+  const RIMASTA = {
+    id: 9, op: 'presa', stato: 'pending', farmaco_id: 1, data: IERI, dose_numero: 1, created_at: '2026-12-29T07:02:00.000Z',
+    logs: [{ farmaco_id: 1, data: IERI, dose_numero: 1, stato: 'presa', ora_effettiva: `${IERI}T08:02:00` }],
+  };
+
+  // name, what is mounted, the button that opens, the one under the finger, the
+  // gesture that must not start by itself.
+  const CASI = [
+    ['ALTRO, poi Saltata', () => monta('08:20:00'), () => screen.getByLabelText('Altre opzioni'),
+      () => tasto(/^Saltata/), 'salta'],
+    ['ALTRO, poi Sospesa', () => monta('08:20:00'), () => screen.getByLabelText('Altre opzioni'),
+      () => tasto(/^Sospesa/), 'sospendi'],
+    ['Registra, poi Saltata', () => monta('09:30:00'), () => screen.getByTestId('registra-da-registrare'),
+      () => tasto(/^Saltata/), 'salta'],
+    ['Registra sotto un esito, poi Saltata',
+      () => monta('09:30:00', {}, { esiti: { [DOSE]: nonRegistrata(DOSE) } }),
+      () => screen.getByTestId('registra-da-registrare'), () => tasto(/^Saltata/), 'salta'],
+    ['Registra fuori dal piano, poi Saltata',
+      () => monta('08:20:00', {}, { esiti: { [FUORI]: nonRegistrata(FUORI) } }),
+      () => screen.getByTestId('fuori-piano-registra'), () => tasto(/^Saltata/), 'registraFuoriPiano'],
+    ['Registra con l ora, poi la conferma gia accesa',
+      () => monta('08:20:00', {}, { esiti: { [DOSE]: nonRegistrata(DOSE) } }),
+      () => screen.getByTestId('esito-registra-con-ora'), () => tasto('Registra assunzione'), 'correggiAPresa'],
+    ['la scritta SALTATA, poi Cambia in sospesa', () => monta('08:20:00', { stato: 'saltata' }),
+      () => screen.getAllByLabelText('Modifica dose saltata')[0], () => tasto('Cambia in sospesa'), 'ripristina'],
+    ['il cerchio di SALTATA, poi Cambia in sospesa', () => monta('08:20:00', { stato: 'saltata' }),
+      () => screen.getAllByLabelText('Modifica dose saltata')[1], () => tasto('Cambia in sospesa'), 'ripristina'],
+    ['la scritta SOSPESA, poi Ripristina', () => monta('08:20:00', { stato: 'sospesa' }),
+      () => screen.getAllByLabelText('Modifica dose sospesa')[0], () => tasto('Ripristina come da prendere'), 'ripristina'],
+    ['il cerchio di SOSPESA, poi Ripristina', () => monta('08:20:00', { stato: 'sospesa' }),
+      () => screen.getAllByLabelText('Modifica dose sospesa')[1], () => tasto('Ripristina come da prendere'), 'ripristina'],
+    ['il ritardo da recuperare, poi Ripristina',
+      () => monta('08:20:00', {
+        stato: 'ricalcolata', ora_ricalcolata: `${OGGI}T08:40`, ora_ricalcolata_originale: `${OGGI}T09:00`,
+        gap_minuti: 60, recupero_minuti: 20,
+      }),
+      () => screen.getByRole('button', { name: /^ritardo/ }), () => tasto('Ripristina'), 'recupero'],
+    ['Elimina di una rimasta, poi la conferma', () => monta('08:20:00', {}, { rimaste: [RIMASTA] }),
+      () => screen.getByTestId('rimasta-elimina'), () => screen.getAllByRole('button', { name: 'Elimina' }).at(-1), 'eliminaRimasta'],
+  ];
+
+  it.each(CASI)('%s: il secondo tocco non fa niente; dopo la pausa si', async (_nome, prepara, apre, sotto, gesto) => {
+    // SENTINEL_FO_PIN_DOPPIO_TOCCO
+    const azioni = prepara();
+    await tocca(apre());
+    avanti(300);
+    await tocca(sotto());
+    expect(azioni[gesto]).not.toHaveBeenCalled();
+    avanti(2000);
+    await tocca(sotto());
+    expect(azioni[gesto]).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(CASI)('%s: un tocco voluto, piu lontano, passa subito', async (_nome, prepara, apre, sotto, gesto) => {
+    const azioni = prepara();
+    await tocca(apre());
+    avanti(300);
+    await tocca(sotto(), { clientX: PUNTO.clientX, clientY: PUNTO.clientY + 60 });
+    expect(azioni[gesto]).toHaveBeenCalledTimes(1);
+  });
+
+  it('L ho presa alle, quando l orologio si apre con l ora gia scritta: il secondo tocco non la conferma', async () => {
+    // SENTINEL_FO_PIN_OROLOGIO_SCRITTO
+    const azioni = monta('09:30:00', {}, { esiti: { [DOSE]: nonRegistrata(DOSE) } });
+    await tocca(screen.getByTestId('registra-da-registrare'));
+    avanti(3000);
+    await tocca(tasto(/^L'ho presa alle/));
+    avanti(300);
+    await tocca(tasto('Registra assunzione'));
+    expect(azioni.correggiAPresa).not.toHaveBeenCalled();
+    avanti(2000);
+    await tocca(tasto('Registra assunzione'));
+    expect(azioni.correggiAPresa).toHaveBeenCalledTimes(1);
+  });
+
+  it('L ho presa alle, quando l orologio si apre vuoto: il tocco dopo serve, e passa', async () => {
+    monta('08:20:00');
+    await tocca(screen.getByLabelText('Altre opzioni'));
+    avanti(3000);
+    await tocca(tasto(/^L'ho presa alle/));
+    avanti(300);
+    await tocca(tasto(/^Oggi/));
+    expect(tasto(/^Oggi/)).toHaveAttribute('aria-pressed', 'true');
   });
 });

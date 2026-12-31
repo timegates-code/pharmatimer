@@ -11,7 +11,8 @@ import { initialState, reducer } from './reducer.js';
 import { selectToday } from './selectors.js';
 import { createActions } from './actions.js';
 import { repo } from '../data/repository/index.js';
-import { TICK_INTERVAL_MS } from '../domain/constants.js';
+import { TICK_INTERVAL_MS, RILETTURA_ELENCO_MS } from '../domain/constants.js';
+import { STATI_INCERTO } from '../domain/salvataggio.js';
 import {
   notifications as notificationsService,
   rescheduleAllNotifications,
@@ -26,6 +27,8 @@ import { canalePush as canalePushService } from '../services/canalePush.js';
 //       (AMB-6.E)
 //   (b) runs day-rollover detection
 //   (c) runs rolling-30 reschedule safety net (§6.130)
+// (A second one, RILETTURA_ELENCO_MS, lives only while the end of a save is not
+// known: 2026-12-31.)
 // The same handler runs on `visibilitychange` so that returning
 // from background re-aligns both tickMs and the rollover check.
 // Changelog Fase 2 §11 (AMB-6.B, AMB-6.E) + §13 (D6, D11, D12).
@@ -202,6 +205,9 @@ export function AppProvider({ children, initialStateProp }) {
         actions.pubblicaCanale(stateRef.current);
         // Step 4: and its state, read again.
         actions.leggiStatoCanale();
+        // A save whose end is not known: its list does not wait for the minute
+        // of the registrations. SENTINEL_FO_FOREGROUND_ELENCO
+        actions.rileggiSalvataggi();
       }
     };
     // SENTINEL_QOCT_ONLINE_LISTENER
@@ -212,6 +218,7 @@ export function AppProvider({ children, initialStateProp }) {
     // reread; nothing is sent. No `offline` listener: deviation s.6.271.
     const onOnline = () => {
       actions.rileggiEsiti();
+      actions.rileggiSalvataggi();
     };
     const id = setInterval(tick, TICK_INTERVAL_MS);
     document.addEventListener('visibilitychange', onForegroundEvent);
@@ -226,17 +233,29 @@ export function AppProvider({ children, initialStateProp }) {
     };
   }, [actions, services]);
 
+  // SENTINEL_FO_TIMER_ELENCO -- a second interval, alive only while a line of the
+  // list says "Non so ancora se ...": the tick is one minute, and in a minute the
+  // person adds the farmaco a second time (Roberto, 2026-12-31).
+  const salvataggioInAttesa =
+    state.status === 'ready' && state.salvataggiIncerti.some((r) => r.stato === STATI_INCERTO.ATTESA);
+  useEffect(() => {
+    if (!salvataggioInAttesa) return undefined;
+    const id = setInterval(() => actions.rileggiSalvataggi(), RILETTURA_ELENCO_MS);
+    return () => clearInterval(id);
+  }, [salvataggioInAttesa, actions]);
+
   // Ratification A of 2026-10-01 (client of the reminder channel, step 3):
   // ONE seat on the state React has committed, for the page timers and for
   // the calendar the phone publishes. The seats of maybeReschedule
   // in actions.js read stateRef, which follows a dispatch one render later:
   // measured, the one of init arms nothing at a cold opening and the one of
-  // addFarmaco re-arms the plan without the new farmaco. Here the page timers
+  // addFarmaco re-armed the plan without the new farmaco. Here the page timers
   // are re-armed on the plan as it is, when the app becomes ready and at
   // every change of plan, farmaci, active profile or toggle. Idempotent
   // (cancel-then-rebuild), and a re-arm never starts again a notification
-  // already shown (services/notifications.js). The old seats stay: harmless
-  // duplicates.
+  // already shown (services/notifications.js). The old seats stay, harmless
+  // duplicates, but for the three of the farmaci: gone with the single save of
+  // 2026-12-31.
   useEffect(() => {
     if (state.status !== 'ready') return;
     if (state.impostazioni?.notifiche_attive !== 1) return;

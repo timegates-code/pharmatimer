@@ -94,6 +94,20 @@ import { computeTInizio, firstDoseAfterTInizio } from '../../domain/startBoundar
 // grafo resta ACICLICO (extendedStride importa solo utils/time).
 import { isCivilDayStride } from '../../domain/extendedStride.js';
 import { TOLLERANZA_MIN } from '../../domain/constants.js';
+import { ESITI_SALVA, STATI_INCERTO } from '../../domain/salvataggio.js';
+import { defaultNewId } from '../../domain/outboxSplitter.js';
+import {
+  SALVA_AZIONE,
+  SALVA_IN_CORSO,
+  ELIMINA_AZIONE,
+  ELIMINA_IN_CORSO,
+  AVVISO_CONFLITTO_AZIONE,
+  FARMACO_SENZA_ORARI,
+  testoModificaSalvata,
+  testoSalvaNonRiuscito,
+  testoEliminaNonRiuscito,
+  testoSalvataggioIncerto,
+} from '../../utils/testi.js';
 import ConfirmModal from '../shared/ConfirmModal.jsx';
 import UnsavedChangesModal from './UnsavedChangesModal.jsx';
 import OrarioRow from './OrarioRow.jsx';
@@ -424,9 +438,10 @@ function normalizeFissoDate(f) {
 // ============================================================
 
 export default function FarmaciTab(props) {
-  const { state } = useAppContext();
+  const { state, actions } = useAppContext();
   const { tokens: t } = useTheme();
   const farmaci = selectFarmaci(state);
+  const conOrari = useMemo(() => new Set((state.orari ?? []).map((o) => o.farmaco_id)), [state.orari]);
 
   // eslint-disable-next-line no-unused-vars
   const [_isDirty, setDirty] = useUnsavedChanges({ onChange: props?.setDirty });
@@ -442,6 +457,8 @@ export default function FarmaciTab(props) {
   function openCreate(e) {
     openerRef.current = e?.currentTarget ?? null;
     setDrawer({ mode: 'create' });
+    // The farmaco they are about to add may be the one of a line in doubt.
+    actions.rileggiSalvataggi();
   }
   function openEdit(id, e) {
     openerRef.current = e?.currentTarget ?? null;
@@ -491,6 +508,12 @@ export default function FarmaciTab(props) {
         </button>
       </header>
 
+      <SalvataggiIncerti
+        righe={state.salvataggiIncerti ?? []}
+        onLetto={(codice) => actions.hoLettoSalvataggio(codice)}
+        theme={t}
+      />
+
       {sortedFarmaci.length === 0 ? (
         <p className="text-sm" style={{ color: t.textSecondary }}>
           Nessun farmaco configurato.
@@ -501,6 +524,7 @@ export default function FarmaciTab(props) {
             <FarmacoCard
               key={farmaco.id}
               farmaco={farmaco}
+              senzaOrari={!conOrari.has(farmaco.id)}
               theme={t}
               onOpen={openEdit}
             />
@@ -524,11 +548,76 @@ export default function FarmaciTab(props) {
 }
 
 // ============================================================
+// SalvataggiIncerti -- the saves whose outcome was not known, above the list.
+// SENTINEL_FO_RIGHE_INCERTE
+// ------------------------------------------------------------
+// Point l of the answer to F1 (2026-12-31): a line never goes away by itself.
+// While nobody knows it has no button; once the list has been read from the Mini
+// it says how it ended, and the person's tap takes it away.
+// ============================================================
+
+function SalvataggiIncerti({ righe, onLetto, theme: t }) {
+  if (righe.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-3 mb-4" role="status" data-testid="salvataggi-incerti">
+      {righe.map((r) => (
+        <div
+          key={r.codice}
+          className="rounded-lg p-3"
+          style={{ background: t.amberBg, color: t.amberTx, border: `1px solid ${t.amberTx}` }}
+        >
+          <p style={{ fontSize: 16, lineHeight: 1.4 }}>{testoSalvataggioIncerto(r)}</p>
+          {r.stato !== STATI_INCERTO.ATTESA && (
+            <button
+              type="button"
+              onClick={() => onLetto(r.codice)}
+              className="mt-3 px-4 rounded-lg font-semibold"
+              style={{
+                minHeight: 48,
+                fontSize: 16,
+                background: t.modalBg,
+                color: t.textPrimary,
+                border: `1px solid ${t.tapBd}`,
+              }}
+            >
+              {AVVISO_CONFLITTO_AZIONE}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============================================================
+// AvvisoEsito -- what a "Salva", or an "Elimina", that is not confirmed says,
+// above the buttons and until the next one. SENTINEL_FO_AVVISO_ESITO
+// ============================================================
+
+function AvvisoEsito({ testo, theme: t }) {
+  return (
+    <p
+      role="alert"
+      className="rounded-xl px-4 py-3"
+      style={{
+        fontSize: 16,
+        lineHeight: 1.4,
+        background: t.modalAlertBg,
+        color: t.modalAlertTx,
+        border: `1px solid ${t.modalAlertBd}`,
+      }}
+    >
+      {testo}
+    </p>
+  );
+}
+
+// ============================================================
 // FarmacoCard — compact card.
 // CP8: uses formatFrequencyLabel for human-readable extended copy.
 // ============================================================
 
-function FarmacoCard({ farmaco, theme: t, onOpen }) {
+function FarmacoCard({ farmaco, senzaOrari = false, theme: t, onOpen }) {
   const cronico = farmaco.data_fine === null || farmaco.data_fine === undefined;
   const accent = cronico ? t.green : t.orange;
   const badgeLabel = cronico ? 'Cronico' : 'Temporaneo';
@@ -590,6 +679,13 @@ function FarmacoCard({ farmaco, theme: t, onOpen }) {
             <span>{isExtendedCard ? frequencyLabel : <> · {frequencyLabel}</>}</span>
           )}
         </p>
+        {/* SENTINEL_FO_SENZA_ORARI -- a farmaco the Mini holds without rows has no
+            dose anywhere: never in silence (decision 3 of 2026-12-31). */}
+        {senzaOrari && (
+          <p className="mt-2 font-semibold" style={{ fontSize: 16, lineHeight: 1.4, color: t.orange }}>
+            {FARMACO_SENZA_ORARI}
+          </p>
+        )}
       </button>
     </li>
   );
@@ -698,8 +794,31 @@ function FarmacoDrawer({
     // deps volutamente incomplete -- react-hooks non e installato in eslint.config.js
   }, []);
 
-  const [form, setForm] = useState(initial);
-  const [removedOrari, setRemovedOrari] = useState([]);
+  const [form, scriviForm] = useState(initial);
+  const [removedOrari, scriviRemovedOrari] = useState([]);
+
+  // SENTINEL_FO_SEGNO_SCHEDA
+  // The sign of this form (cause 4): one code for as long as it is open, and one
+  // more at every "Salva", so that the Mini knows a repeated save, corrected or
+  // not, and never makes a second farmaco of it.
+  const invio = useRef(null);
+  if (invio.current === null) invio.current = { id: defaultNewId(), n: 0 };
+  // The number of the farmaco the Mini wrote without its rows: from then on the
+  // form of a new farmaco saves THAT one.
+  const [scrittoSulMini, setScrittoSulMini] = useState(null);
+  // The form as it left with a "Salva" whose outcome is not known; null once the
+  // Mini has said no to it.
+  const formIncerto = useRef(null);
+  // SENTINEL_FO_SCHEDA_FERMA -- while a save is on its way the form stands still:
+  // what was typed now would go away with it, unsaved, when the answer comes. ALL
+  // that the person wrote goes through here, the days of the guide and the rows
+  // put aside too: still by itself, the form would lose the ones handed to it.
+  const inCorso = useRef(false);
+  const seNonSalva = (scrivi) => (prossimo) => {
+    if (!inCorso.current) scrivi(prossimo);
+  };
+  const setForm = seNonSalva(scriviForm);
+  const setRemovedOrari = seNonSalva(scriviRemovedOrari);
 
   // CP8 §6.184: derive isExtendedForm live; used to lock dosi_giornaliere
   // and to gate the cascade ConfirmModal at save-time.
@@ -1045,7 +1164,11 @@ function FarmacoDrawer({
   }
 
   function handleAnnulla() {
-    if (isDirty) {
+    if (inCorso.current) return;
+    // SENTINEL_FO_CHIUDE_SENZA_SAPERLO -- the data as they were sent, and nobody
+    // knows whether they were written: "modifiche non salvate" would say that they
+    // were not. The line of the list says how it ended.
+    if (isDirty && form !== formIncerto.current) {
       setUnsavedConfirmOpen(true);
       return;
     }
@@ -1152,10 +1275,26 @@ function FarmacoDrawer({
   const [cascadePendingPayload, setCascadePendingPayload] = useState(null);
   const [cascadeOrariCount, setCascadeOrariCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  // What the last "Salva", and the last "Elimina", said when not confirmed.
+  const [avvisoSalva, setAvvisoSalva] = useState(null);
+  const [avvisoElimina, setAvvisoElimina] = useState(null);
+  // Not avvisoSalva: who corrects further up and tries again from there must see
+  // "Salvo..." where they tapped, while the notice of before is gone.
+  const [piedeFermo, setPiedeFermo] = useState(false);
+
+  function inizia() {
+    inCorso.current = true;
+    setSubmitting(true);
+  }
+  function finisci() {
+    inCorso.current = false;
+    setSubmitting(false);
+  }
 
   // F14 Blocco 4 (par.22.160, UX-f): stato locale del flusso guidato
   // ("Compilazione guidata"). null = chiuso. SENTINEL_PAR_22_160_UXF_WIZARD.
-  const [wizard, setWizard] = useState(null);
+  const [wizard, scriviWizard] = useState(null);
+  const setWizard = seNonSalva(scriviWizard);
 
   function isoToday() {
     return todayIso();
@@ -1175,45 +1314,58 @@ function FarmacoDrawer({
     return `${y}-${mo}-${d}T${h}:${mi}`;
   }
 
+  // SENTINEL_FO_COMMIT_SAVE -- decision 3 of 2026-12-31: saved, not saved, not
+  // known. The form closes only on the first; on the others it stays with its
+  // data, and says which above its buttons.
   async function commitSave({ farmacoData, orari }) {
-    setSubmitting(true);
+    setAvvisoSalva(null);
+    inizia();
+    const segno = { id: invio.current.id, n: invio.current.n + 1 };
+    invio.current = segno;
+    const id = mode === 'edit' ? editingId : scrittoSulMini;
     try {
-      const result = mode === 'create'
-        ? await actions.addFarmaco(farmacoData, orari)
-        : await actions.updateFarmaco(editingId, farmacoData, orari);
-      if (result?.ok) {
-        if (mode === 'create') {
-          // R4 (deferito 44, P20 par.4.8): the toast announces the FIRST
-          // OCCURRENCE >= T_inizio, not data_inizio blindly. In create the
-          // boundary proxy is "now" (SENTINEL_P20_NOW_PROXY); payload rows
-          // carry ora_prevista (BUG-k s.6.246) and, for fisso_date,
-          // data_specifica. Null -> toast omitted.
-          // SENTINEL_P20_R4_PRIMADOSE
-          const tInizio = computeTInizio(
-            farmacoData.data_inizio, localNowIsoMinutes(),
-          );
-          const first = firstDoseAfterTInizio({
-            tInizio,
-            tipo: farmacoData.tipo_frequenza,
-            dataInizio: farmacoData.data_inizio,
-            dataFine: farmacoData.data_fine,
-            intervalloOre: farmacoData.intervallo_ore,
-            orari,
-          });
-          if (first) {
-            const today = todayIso();
-            actions.showToast(
-              `✅ ${farmacoData.nome} aggiunto. Prima dose: ${
-                formatPrimaDose(first.dateStr, first.hhmm, today)
-              }.`
-            );
-          }
+      const result = id === null
+        ? await actions.addFarmaco(farmacoData, orari, segno)
+        : await actions.updateFarmaco(id, farmacoData, orari, segno);
+      if (!result?.ok) {
+        if (result?.farmacoId != null) setScrittoSulMini(result.farmacoId);
+        // A "Salva" that did not leave says nothing of the one before.
+        if (result?.causa !== 'offline') {
+          formIncerto.current = result?.esito === ESITI_SALVA.NON_SI_SA ? form : null;
         }
-        onClose();
+        setAvvisoSalva(result?.testo ?? testoSalvaNonRiuscito(result ?? {}));
+        setPiedeFermo(true);
+        return result;
       }
+      if (mode === 'create') {
+        // R4 (deferito 44, P20 par.4.8): the toast announces the FIRST
+        // OCCURRENCE >= T_inizio, not data_inizio blindly. In create the
+        // boundary proxy is "now" (SENTINEL_P20_NOW_PROXY); payload rows
+        // carry ora_prevista (BUG-k s.6.246) and, for fisso_date,
+        // data_specifica. Null -> the toast says only that it was added.
+        // SENTINEL_P20_R4_PRIMADOSE
+        const tInizio = computeTInizio(
+          farmacoData.data_inizio, localNowIsoMinutes(),
+        );
+        const first = firstDoseAfterTInizio({
+          tInizio,
+          tipo: farmacoData.tipo_frequenza,
+          dataInizio: farmacoData.data_inizio,
+          dataFine: farmacoData.data_fine,
+          intervalloOre: farmacoData.intervallo_ore,
+          orari,
+        });
+        const primaDose = first
+          ? ` Prima dose: ${formatPrimaDose(first.dateStr, first.hhmm, todayIso())}.`
+          : '';
+        actions.showToast(`✅ ${farmacoData.nome} aggiunto.${primaDose}`);
+      } else {
+        actions.showToast(testoModificaSalvata(farmacoData.nome));
+      }
+      onClose();
       return result;
     } finally {
-      setSubmitting(false);
+      finisci();
     }
   }
 
@@ -1281,20 +1433,25 @@ function FarmacoDrawer({
       setDeleteConfirmOpen(false);
       return;
     }
-    setSubmitting(true);
+    setAvvisoElimina(null);
+    inizia();
     try {
       const result = await actions.deleteFarmaco(editingId);
-      setDeleteConfirmOpen(false);
       if (result?.ok) {
+        setDeleteConfirmOpen(false);
         onClose();
+      } else {
+        // The window stays, and says why.
+        setAvvisoElimina(result?.testo ?? testoEliminaNonRiuscito(result ?? {}));
       }
     } finally {
-      setSubmitting(false);
+      finisci();
     }
   }
 
   function cancelDelete() {
     setDeleteConfirmOpen(false);
+    setAvvisoElimina(null);
   }
 
   // --- Validation -----------------------------------------------
@@ -1541,6 +1698,7 @@ function FarmacoDrawer({
     onClose: handleAnnulla,
     labelId: titleId,
     triggerRef,
+    escapeDeactivates: () => !inCorso.current,
   });
 
   const isIntervallo = form.tipo_frequenza === 'intervallo';
@@ -1580,8 +1738,9 @@ function FarmacoDrawer({
           <button
             type="button"
             onClick={handleAnnulla}
+            disabled={submitting}
             aria-label="Chiudi"
-            className="px-2 py-0.5 text-xl leading-none rounded"
+            className="px-2 py-0.5 text-xl leading-none rounded disabled:opacity-50"
             style={{ color: t.textSecondary, background: 'transparent' }}
           >
             ×
@@ -2288,23 +2447,44 @@ function FarmacoDrawer({
           </p>
         )}
 
-        <footer className="flex flex-col gap-2 mt-4">
-          {mode === 'edit' && (
-            <button
-              ref={deleteTriggerRef}
-              type="button"
-              onClick={() => setDeleteConfirmOpen(true)}
-              disabled={submitting}
-              className="w-full py-3 rounded-xl text-sm font-semibold border disabled:opacity-50"
-              style={{
-                background: t.modalBg,
-                color: t.red,
-                borderColor: t.red,
-              }}
-            >
-              Elimina
-            </button>
-          )}
+        {mode === 'edit' && (
+          <button
+            ref={deleteTriggerRef}
+            type="button"
+            onClick={() => setDeleteConfirmOpen(true)}
+            disabled={submitting}
+            className="w-full mt-4 py-3 rounded-xl font-semibold border disabled:opacity-50"
+            style={{
+              minHeight: 48,
+              fontSize: 16,
+              background: t.modalBg,
+              color: t.red,
+              borderColor: t.red,
+            }}
+          >
+            {ELIMINA_AZIONE}
+          </button>
+        )}
+
+        {/* SENTINEL_FO_PIEDE_FERMO -- from the first "Salva" that is not confirmed the
+            notice and the two buttons stay at the bottom edge of the form, whatever
+            the scroll: the notice pushed them below the screen (Roberto,
+            2026-12-31). Sticky holds only in a direct child of the box that scrolls,
+            so "Elimina" is out of here and keeps its place, 16 px above.
+            The shadow is the 2rem of padding under it: on the iPhone a sticky box
+            stops at the padding and not at the edge, and the text of the form was
+            seen going by in the strip that is left (B26, Changelog Fase 3). */}
+        <footer
+          className={`flex flex-col gap-4 ${mode === 'edit' ? 'mt-1' : 'mt-4'} ${
+            piedeFermo ? 'sticky bottom-0 z-20 -mx-5 px-5 pt-4 pb-3' : ''
+          }`}
+          style={piedeFermo ? {
+            background: t.modalBg,
+            borderTop: `1px solid ${t.tapBd}`,
+            boxShadow: `0 2rem 0 ${t.modalBg}`,
+          } : undefined}
+        >
+          {avvisoSalva && <AvvisoEsito testo={avvisoSalva} theme={t} />}
           {!allRequiredFilled && (
             <p
               className="text-xs text-center opacity-70"
@@ -2314,13 +2494,15 @@ function FarmacoDrawer({
               Compila i campi obbligatori (<span aria-hidden="true" className="text-red-500">*</span>)
             </p>
           )}
-          <div className="flex gap-2">
+          <div className="flex gap-4">
             <button
               type="button"
               onClick={handleAnnulla}
               disabled={submitting}
-              className="flex-1 py-3 rounded-xl text-sm font-semibold border disabled:opacity-50"
+              className="flex-1 py-3 rounded-xl font-semibold border disabled:opacity-50"
               style={{
+                minHeight: 48,
+                fontSize: 16,
                 background: t.modalBg,
                 color: t.textPrimary,
                 borderColor: t.tapBd,
@@ -2333,10 +2515,10 @@ function FarmacoDrawer({
               type="button"
               onClick={handleSalva}
               disabled={!canSave || submitting}
-              className="flex-1 py-3 rounded-xl text-sm font-semibold disabled:opacity-50"
-              style={{ background: t.blue, color: '#fff' }}
+              className="flex-1 py-3 rounded-xl font-semibold disabled:opacity-50"
+              style={{ minHeight: 48, fontSize: 16, background: t.blue, color: '#fff' }}
             >
-              Salva
+              {submitting && !deleteConfirmOpen ? SALVA_IN_CORSO : SALVA_AZIONE}
             </button>
           </div>
         </footer>
@@ -2389,14 +2571,19 @@ function FarmacoDrawer({
         triggerRef={deleteTriggerRef}
         title="Elimina farmaco?"
         body={
-          <p>
-            Sei sicuro di voler eliminare{' '}
-            <strong>{initial.nome || 'questo farmaco'}</strong>?
-            Le eventuali dosi già registrate oggi scompariranno dalla vista Oggi;
-            il log storico sarà preservato per consultazione futura.
-          </p>
+          <>
+            <p>
+              Sei sicuro di voler eliminare{' '}
+              <strong>{initial.nome || 'questo farmaco'}</strong>?
+              Le eventuali dosi già registrate oggi scompariranno dalla vista Oggi;
+              il log storico sarà preservato per consultazione futura.
+            </p>
+            {avvisoElimina && <div className="mt-4"><AvvisoEsito testo={avvisoElimina} theme={t} /></div>}
+          </>
         }
-        confirmLabel="Elimina"
+        grande
+        attesa={submitting}
+        confirmLabel={submitting ? ELIMINA_IN_CORSO : ELIMINA_AZIONE}
         cancelLabel="Annulla"
         danger={true}
         onConfirm={confirmDelete}

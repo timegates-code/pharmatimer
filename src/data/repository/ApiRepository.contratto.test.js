@@ -49,6 +49,7 @@ vi.mock('./apiClient.js', () => ({
 }));
 
 import { ApiRepository } from './ApiRepository.js';
+import { salvaFarmacoMini } from './salvaFarmacoMini.js';
 import { apiClient } from './apiClient.js';
 import { buildMultiDayPlan } from '../../domain/planBuilder.js';
 import { applyAssunzione } from '../../domain/recalc.js';
@@ -370,6 +371,54 @@ describe('contratto dei tipi -- risposta LogAssunzioneVerboResponse contro i due
     for (const obbligatorio of schemaRisposta.required) {
       expect(ammessi, `obbligatorio ${obbligatorio} ignoto al contratto`).toContain(obbligatorio);
     }
+  });
+});
+
+// ------------------------------------------------------------------
+// Il salvataggio di un farmaco in un invio solo (causa 4, decisione 3 del
+// 31/12/2026): ogni campo che il telefono manda e dichiarato dal Mini, e la
+// risposta che conferma gli orari li porta. La richiesta sta in
+// salvaFarmacoMini.js, accanto al ponte bloccato, e usa le sue conversioni.
+// SENTINEL_FO_PIN_CONTRATTO_SALVA
+// ------------------------------------------------------------------
+describe('contratto dei tipi -- salvataggio di un farmaco coi suoi orari', () => {
+  const FARMACO = {
+    nome: 'Medrol 16mg', principio_attivo: null, funzione: null, tipo_frequenza: 'fisso_date',
+    intervallo_ore: null, intervallo_minimo_ore: null, dosi_giornaliere: 1, relazione_pasto: 'dopo',
+    dettaglio_pasto: null, note: null, data_inizio: '2027-01-02', data_fine: '2027-01-02', demo: 0,
+  };
+  const RIGA = {
+    dose_numero: 1, offset_minuti: 480, ancora_riferimento: 'assoluto', ora_prevista: '08:00',
+    descrizione_momento: null, data_specifica: '2027-01-02',
+  };
+
+  async function corpo(id) {
+    const verbo = id === null ? apiClient.post : apiClient.put;
+    verbo.mockReset();
+    verbo.mockResolvedValue({ id: 42, orari: [] });
+    await salvaFarmacoMini(new ApiRepository({}), {
+      id, farmaco: FARMACO, orari: [RIGA], invio: { id: '11111111-2222-4333-8444-555555555555', n: 1 },
+    });
+    return verbo.mock.calls[0][1];
+  }
+
+  it.each([[null, 'FarmacoCreate'], [42, 'FarmacoUpdate']])('F1 con id %s: ogni campo mandato e dichiarato da %s, orari compresi', async (id, modello) => {
+    const schemi = leggiOpenapi().components.schemas;
+    const mandato = await corpo(id);
+    for (const campo of Object.keys(mandato)) {
+      expect(schemi[modello].properties, `${campo} non dichiarato dal Mini`).toHaveProperty(campo);
+    }
+    for (const campo of ['orari', 'invio_id', 'invio_n']) expect(mandato).toHaveProperty(campo);
+    for (const campo of Object.keys(mandato.orari[0])) {
+      expect(schemi.OrarioCreate.properties, `orari: ${campo} non dichiarato dal Mini`).toHaveProperty(campo);
+    }
+    for (const obbligatorio of schemi[modello].required) expect(mandato).toHaveProperty(obbligatorio);
+  });
+
+  it('F2 la risposta del Mini dichiara gli orari che conferma', () => {
+    const schemi = leggiOpenapi().components.schemas;
+    expect(schemi.FarmacoSalvatoResponse.properties).toHaveProperty('orari');
+    expect(schemi.FarmacoSalvatoResponse.properties).toHaveProperty('id');
   });
 });
 

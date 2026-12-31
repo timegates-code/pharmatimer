@@ -28,10 +28,15 @@ Pure module: no SQL, no I/O.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 FUSO_PARETE = ZoneInfo("Europe/Rome")
+
+
+def oggi_parete() -> date:
+    """Today on the wall of FUSO_PARETE, wherever the process runs."""
+    return datetime.now(FUSO_PARETE).date()
 
 
 def parete(dt: datetime) -> datetime:

@@ -129,6 +129,7 @@ export default function EsitiFuoriPiano({ oggiStr, adesso = undefined }) {
                   <button
                     type="button"
                     onClick={(ev) => setAperto({ esito: e, triggerEl: ev.currentTarget })}
+                    data-tocco="apre"
                     className="px-3 py-2 rounded-lg text-sm font-semibold"
                     style={{ background: t.blueBg, color: t.blueTx, border: `1px solid ${t.blueBd}` }}
                     data-testid="fuori-piano-registra"

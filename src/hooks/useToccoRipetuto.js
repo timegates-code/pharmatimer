@@ -9,7 +9,8 @@
 // does. The buttons that count carry `data-tocco`:
 //   'registra'  registers a dose: PRESA, the confirmation of the clock, the two
 //               other choices of Altro, "Togli la registrazione";
-//   'apre'      opens the sheet of a dose taken;
+//   'apre'      opens a sheet, a clock or a window from which a second tap on
+//               the same point could register a dose, or delete one;
 //   'chiude'    closes it.
 // The dose is the nearest `data-tocco-dose`, or the card's `data-entry-key`.
 //

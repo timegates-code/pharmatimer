@@ -66,6 +66,9 @@
  *   with it, and the ones registered since. Only for the rules 2 and 3 of
  *   domain/postoDellaDose.js: never shown, counted or stored (answer to the
  *   stop of 2026-12-30).
+ * @property {object[]} salvataggiIncerti  The saves of a farmaco whose outcome
+ *   was not known, for the list of the farmaci (domain/salvataggio.js): each
+ *   stays until the person has read how it ended.
  */
 
 /** @type {AppState} */
@@ -104,6 +107,8 @@ export const initialState = {
   etaCopia: null,
   // SENTINEL_RA_SLICE
   preseUscite: [],
+  // SENTINEL_FO_SLICE
+  salvataggiIncerti: [],
   // The reminder channel ad app chiusa (client of branch A, step 2). `null`
   // until the first measure, like `coda`: in local mode it stays `null`,
   // because there the channel does not exist. `iscrizione` and
@@ -281,6 +286,10 @@ export function reducer(state, action) {
     // S2b: the age of the copy, validated by the collector (state/coda.js).
     case 'SET_ETA_COPIA':
       return { ...state, etaCopia: action.payload };
+
+    // The saves whose outcome was not known: one writer, the thunks.
+    case 'SET_SALVATAGGI_INCERTI':
+      return { ...state, salvataggiIncerti: action.payload ?? [] };
 
     // --- Reminder channel (client of branch A) ---------------
     // The payload is the record of services/canalePush.js, validated there.

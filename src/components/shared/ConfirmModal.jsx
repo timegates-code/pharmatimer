@@ -30,13 +30,19 @@
 //                            consumers without a stable trigger can omit
 //                            (focus falls back to document.body, the
 //                            pre-§6.105 behaviour).
+//   attesa        boolean  — the confirmed action is on its way: both buttons
+//                            are off and Escape does nothing. The caller says it
+//                            with confirmLabel (decision 3 of 2026-12-31).
+//   grande        boolean  — text of 16 px, buttons of 48 px at least and 16 px
+//                            apart: the windows changed since 2026-12-31. The
+//                            others stay as they were (decision 10).
 //
 // No backdrop-click dismiss (buttons-only) — destructive/blocking flows
 // require explicit user action. Z-index 60 to stack above the FarmacoDrawer
 // (z-50) and the UnsavedChangesModal from ConfigView (z-50 equivalent).
 // ============================================================
 
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useModalA11y } from '../../hooks/useModalA11y.js';
 
@@ -50,9 +56,14 @@ export default function ConfirmModal({
   onConfirm,
   onCancel,
   triggerRef = null,
+  attesa = false,
+  grande = false,
 }) {
   const { tokens: t } = useTheme();
   const titleId = useId();
+  // Read at each Escape: the trap is built once, when the window opens.
+  const inAttesa = useRef(attesa);
+  inAttesa.current = attesa;
 
   // useModalA11y returns no-op refs when isOpen=false; we still null-render
   // below to avoid paying for the overlay DOM when closed.
@@ -61,9 +72,12 @@ export default function ConfirmModal({
     onClose: onCancel,
     labelId: titleId,
     triggerRef,
+    escapeDeactivates: () => !inAttesa.current,
   });
 
   if (!open) return null;
+
+  const misuraTasto = grande ? { minHeight: 48, fontSize: 16 } : {};
 
   return (
     <div
@@ -81,15 +95,23 @@ export default function ConfirmModal({
         <h3 id={titleId} className="text-lg font-semibold mb-2">
           {title}
         </h3>
-        <div className="text-sm mb-4">
+        {/* With both buttons off the text takes the focus: the trap must always
+            have something to hold. */}
+        <div
+          className={grande ? 'mb-5' : 'text-sm mb-4'}
+          style={grande ? { fontSize: 16, lineHeight: 1.4 } : undefined}
+          tabIndex={attesa ? 0 : undefined}
+        >
           {body}
         </div>
-        <div className="flex justify-end gap-2">
+        <div className={`flex justify-end ${grande ? 'gap-4' : 'gap-2'}`}>
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 border rounded"
+            disabled={attesa}
+            className="px-4 py-2 border rounded disabled:opacity-50"
             style={{
+              ...misuraTasto,
               background: t.modalBg,
               color: t.textPrimary,
               borderColor: t.tapBd,
@@ -100,8 +122,10 @@ export default function ConfirmModal({
           <button
             type="button"
             onClick={onConfirm}
-            className="px-4 py-2 border rounded font-semibold"
+            disabled={attesa}
+            className="px-4 py-2 border rounded font-semibold disabled:opacity-50"
             style={{
+              ...misuraTasto,
               background: t.modalBg,
               color: danger ? t.red : t.blue,
               borderColor: danger ? t.red : t.blue,
