@@ -73,6 +73,8 @@ import {
   valoriDellaDose,
 } from "../../domain/esitoRegistrazione.js";
 import { ESITI_SALVA } from "../../domain/salvataggio.js";
+// SENTINEL_QV_IMPORT_REGISTRO_COPIA
+import { creaRegistro } from "../../domain/registro.js";
 import { RepositoryError } from "./RepositoryError.js";
 import { salvaFarmacoMini } from "./salvaFarmacoMini.js";
 import { sondaRete } from "./sondaRete.js";
@@ -120,16 +122,25 @@ function origineTailscale() {
 
 /**
  * The error a failed registration carries up to the state layer: the records
- * of the doses not registered, and the keys of those that are.
+ * of the doses not registered, the keys of those that are, and what the Mini
+ * gave when they were reread: `righe`, and `chiesta`, the moment it was asked
+ * (domain/registro.js), that may be hours after the tap.
  */
-function erroreRegistrazione(esiti, registrate) {
+function erroreRegistrazione(esiti, registrate, { righe = [], chiesta = null } = {}) {
   const err = new RepositoryError({
     code: "REGISTRAZIONE",
     message: "Registrazione non riuscita",
   });
   err.esiti = esiti;
   err.registrate = registrate;
+  err.righe = righe;
+  err.chiesta = chiesta;
   return err;
+}
+
+/** The rows a reread of some doses brought (_rileggi): of their farmaci, on their days. */
+function righeRilette(letture) {
+  return [...new Set([...letture.values()].flatMap((l) => l.righe))];
 }
 
 // The answers of the Mini that refuse a save, each with the cause the form
@@ -157,6 +168,18 @@ function targaDi(el) {
 }
 
 const STATI_CHIUSI = Object.freeze(["presa", "saltata", "sospesa"]);
+
+/**
+ * The rows of an element that its 2xx wrote: the one of its dose, and the one of the dose
+ * after unless the answer says it stayed where it was. An answer that does not read says
+ * nothing of that (decision 2 of 2027-01-01). SENTINEL_QV_RIGHE_ACCETTATE
+ */
+function righeAccettate(el, risposta) {
+  const corpo = Array.isArray(risposta) ? risposta[0] : risposta;
+  const ricalcoloApplicato =
+    !corpo || corpo.ricalcolo == null || corpo.ricalcolo === "applicato";
+  return (el.logs || []).filter((_, i) => i === 0 || ricalcoloApplicato);
+}
 
 /**
  * True when the Mini's row was born after the element entered the old
@@ -194,6 +217,14 @@ export class SyncRepository {
     this._ascoltatori = new Set();
     // The farmaci written so far: a list read before one of them is an old list.
     this._farmaciScritti = 0;
+    // SENTINEL_QV_COPIA_NON_TORNA_INDIETRO
+    // What the Mini has said of each dose since the app opened, and when (warning 15 of
+    // the phase 1, 2027-01-01). A read of the log asked before a registration, or before
+    // another read, may come back after it: written as it was, it took the presa off the
+    // copy, and the app opened again with no network proposed it.
+    this._noti = creaRegistro();
+    // The answers of getLogByRange that came from the copy.
+    this._dallaCopia = new WeakSet();
     // SENTINEL_QZANCA_UNREACHABLE_FIELD
     // Q-ZAGARA-1=A / Q-OGIVA-6=A: the third indicator state is an
     // ORTHOGONAL latch (Spec 14.2.6 :1083), not a fourth value in the
@@ -277,8 +308,11 @@ export class SyncRepository {
   }
 
   async getLogByRange(dataDa, dataA) {
+    const copre = (l) => l.data >= dataDa && l.data <= dataA;
+    const chiesta = this._noti.chiedi();
     try {
-      const data = await this._api.getLogByRange(dataDa, dataA);
+      this._noti.accogli(chiesta, await this._api.getLogByRange(dataDa, dataA), { copre });
+      const data = this._noti.righe(copre);
       await this._local.mirrorLogWindow(data, dataDa, dataA);
       this._bumpFreshness();
     } catch (err) {
@@ -289,7 +323,9 @@ export class SyncRepository {
       if (err && err.code) this._unreachable = err.code === "DB_UNAVAILABLE";
       if (err && err.code && err.code !== "DB_UNAVAILABLE") this._timbraRisposta();
       if (err && err.code === "DB_UNAVAILABLE") {
-        return this._local.getLogByRange(dataDa, dataA);
+        const righe = await this._local.getLogByRange(dataDa, dataA);
+        if (righe) this._dallaCopia.add(righe);
+        return righe;
       }
       throw err;
     }
@@ -305,6 +341,27 @@ export class SyncRepository {
     // very same call, and must reach the caller unmasked.
     // SENTINEL_S2C2B_REREAD_RETURN
     return this._local.getLogByRange(dataDa, dataA);
+  }
+
+  /**
+   * True when this answer of getLogByRange came from the copy, because the Mini did not
+   * answer: it says nothing new. The latch cannot tell, one for all the requests: another
+   * one may have reached the Mini meanwhile. SENTINEL_QV_DALLA_COPIA
+   * @param {object[]} righe the very array it gave
+   */
+  dallaCopia(righe) {
+    return this._dallaCopia.has(righe);
+  }
+
+  /**
+   * What the Mini has said last of the doses of these days, each with its moment, for the
+   * registry of the plan (domain/registro.js). It may be more than the answers have told:
+   * after a registration its days are read again for the copy only, and the dose of an
+   * element of the old queue is read before it leaves. SENTINEL_QV_NOTO
+   * @returns {object[]} for its `unisci`
+   */
+  noto(dataDa, dataA) {
+    return this._noti.note((l) => l.data >= dataDa && l.data <= dataA);
   }
 
   // ==========================================================
@@ -482,9 +539,12 @@ export class SyncRepository {
   // before the send, or an earlier element of the gesture was uncertain --
   // or when the Mini says so; anything else is "da verificare".
   //
-  // The contract to the state layer: full success RESOLVES with the rows; any
-  // failure REJECTS with code REGISTRAZIONE, carrying `esiti` (one record per
-  // dose that is not registered) and `registrate` (the keys that are).
+  // The contract to the state layer: full success RESOLVES with the rows the
+  // Mini accepted -- the presa without the dose after, when it did not move it;
+  // any failure REJECTS with code REGISTRAZIONE, carrying `esiti` (one record per
+  // dose that is not registered), `registrate` (the keys that are), `righe` (what
+  // the Mini holds, as it was reread) and `chiesta` (when): an outcome goes away
+  // only together with a plan that shows its dose as the Mini holds it (warning 6).
 
   async upsertLogsBatch(logs, op = null) {
     // SENTINEL_S2A_UPSERT
@@ -533,6 +593,7 @@ export class SyncRepository {
 
     const esiti = [];
     const riusciti = [];
+    const accettate = [];
     let fermo = false;
     for (const el of elementi) {
       if (fermo) {
@@ -548,7 +609,7 @@ export class SyncRepository {
       if (r.tipo === "ok") {
         this._unreachable = false;
         this._timbraRisposta();
-        await this._dopoLaConsegna(el, r.valore);
+        accettate.push(...(await this._dopoLaConsegna(el, r.valore)));
         riusciti.push(el);
         continue;
       }
@@ -578,12 +639,13 @@ export class SyncRepository {
         this._refreshTouchedWindow(riusciti.flatMap((el) => el.logs || [])),
         ATTESA_RILETTURA_MS
       );
-      return logs;
+      return accettate;
     }
 
     // SENTINEL_S2A_RILETTURA_DOPO_IL_FALLIMENTO
     // After a failure: the reread of those doses from the Mini and, together,
     // the external probe (decision 1), each within W2.
+    const chiesta = this._noti.chiedi();
     const [letture, rete] = await Promise.all([
       this._rileggi(esiti),
       this._sondaSicura(),
@@ -591,7 +653,8 @@ export class SyncRepository {
     const finali = esiti.map((e) => this._classifica(e, letture, rete));
     throw erroreRegistrazione(
       finali.filter((e) => e.esito !== null),
-      [...registrate, ...finali.filter((e) => e.esito === null).map((e) => e.chiave)]
+      [...registrate, ...finali.filter((e) => e.esito === null).map((e) => e.chiave)],
+      { righe: [...accettate, ...righeRilette(letture)], chiesta }
     );
   }
 
@@ -617,16 +680,22 @@ export class SyncRepository {
    * What a 2xx leaves on the phone: the rows the Mini confirmed join the
    * local copy, for showing, and the "due dosi molto vicine" notice is
    * persisted (decision 2 of 2026-11-04). Never throws.
+   *
+   * With `superata` the copy is left alone: the answer came after another gesture of the
+   * person on the same dose (_seguiLaRichiestaAperta).
+   * @returns {Promise<object[]>} the rows the Mini accepted
    */
-  async _dopoLaConsegna(el, risposta) {
+  async _dopoLaConsegna(el, risposta, { superata = false } = {}) {
     const corpo = Array.isArray(risposta) ? risposta[0] : risposta;
-    const ricalcoloApplicato =
-      !corpo || corpo.ricalcolo == null || corpo.ricalcolo === "applicato";
-    const righe = (el.logs || []).filter((_, i) => i === 0 || ricalcoloApplicato);
-    try {
-      await this._local.upsertLogsBatch(righe);
-    } catch {
-      // The copy catches up at the next read of the Mini.
+    const righe = righeAccettate(el, risposta);
+    if (!superata) {
+      // A request of before on this dose that is still open has nothing more to say.
+      this._aperte.delete(chiaveEsito((el.logs || [])[0] || {}));
+      try {
+        await this._local.upsertLogsBatch(this._noti.impara(righe));
+      } catch {
+        // The copy catches up at the next read of the Mini.
+      }
     }
     if (corpo && corpo.avviso && typeof corpo.avviso === "object") {
       const scritto = await this._avvisaSuIntervalloMinimo(el, el.logs || [], corpo.avviso);
@@ -635,6 +704,7 @@ export class SyncRepository {
       // kept in memory and still shown, never lost in silence.
       if (!scritto) await this._avvisoInMemoria(el, el.logs || [], corpo.avviso);
     }
+    return righe;
   }
 
   /**
@@ -714,7 +784,8 @@ export class SyncRepository {
     try {
       const chiave = chiaveEsito({ farmaco_id, data, dose_numero });
       const letture = await this._rileggi([{ chiave, farmaco_id, data, dose_numero }]);
-      return letture.get(chiave) ?? { risposto: false, riga: null };
+      const { risposto, riga } = letture.get(chiave) ?? { risposto: false, riga: null };
+      return { risposto, riga };
     } catch {
       return { risposto: false, riga: null };
     }
@@ -740,7 +811,13 @@ export class SyncRepository {
   /**
    * Reread doses from the Mini, the bare read with no fallback on the copy.
    * One request per (farmaco, day), each within W2. Never throws.
-   * @returns {Promise<Map<string, {risposto: boolean, riga: object|null}>>}
+   *
+   * SENTINEL_QV_RILETTA_NELLA_COPIA -- what it reads goes into the copy before anyone
+   * hears of it (warning 6, 2027-01-01): a presa found here is taken also for an app
+   * closed now and opened again with no network. The elements left by the old queue
+   * shield their doses there, as for every read.
+   * @returns {Promise<Map<string, {risposto: boolean, riga: object|null, righe: object[]}>>}
+   *   `righe`: the ones of that farmaco on that day, the same list for its doses
    */
   async _rileggi(voci) {
     const letture = new Map();
@@ -753,6 +830,8 @@ export class SyncRepository {
     await Promise.all(
       [...gruppi.values()].map(async (gruppo) => {
         const { farmaco_id, data } = gruppo[0];
+        const copre = (l) => l.farmaco_id === farmaco_id && l.data === data;
+        const chiesta = this._noti.chiedi();
         const r = await conAttesa(
           Promise.resolve().then(() => this._api.getLogByFarmacoData(farmaco_id, data)),
           ATTESA_RILETTURA_MS
@@ -768,9 +847,17 @@ export class SyncRepository {
           this._unreachable = true;
         }
         const righe = r.tipo === "ok" && Array.isArray(r.valore) ? r.valore : [];
+        if (righe.length > 0) {
+          this._noti.riletto(chiesta, righe, { chieste: gruppo.map((v) => v.chiave), copre });
+          // Advisory and bounded, like every other write of the copy.
+          await conAttesa(
+            Promise.resolve().then(() => this._local.mirrorLogWindow(this._noti.righe(copre), data, data)),
+            ATTESA_RILETTURA_MS
+          );
+        }
         for (const v of gruppo) {
           const riga = righe.find((x) => x && x.dose_numero === v.dose_numero) ?? null;
-          letture.set(v.chiave, { risposto, riga: risposto ? riga : null });
+          letture.set(v.chiave, { risposto, riga: risposto ? riga : null, righe });
         }
       })
     );
@@ -783,14 +870,15 @@ export class SyncRepository {
    * with the reread and the probe together. Nothing is ever sent. NEVER
    * throws; null when nothing could be done.
    * @param {object[]} esiti
-   * @returns {Promise<{esiti: object[], registrate: string[], risposto: boolean}|null>}
+   * @returns {Promise<{esiti: object[], registrate: string[], righe: object[], risposto: boolean}|null>}
+   *   `righe`: what the Mini holds of their farmaci, on their days
    */
   async rileggiEsiti(esiti) {
     try {
       const lista = Array.isArray(esiti)
         ? esiti.filter((e) => e && typeof e.chiave === "string")
         : [];
-      if (lista.length === 0) return { esiti: [], registrate: [], risposto: false };
+      if (lista.length === 0) return { esiti: [], registrate: [], righe: [], risposto: false };
       const [letture, rete] = await Promise.all([
         this._rileggi(lista),
         this._sondaSicura(),
@@ -799,6 +887,7 @@ export class SyncRepository {
       return {
         esiti: finali.filter((e) => e.esito !== null),
         registrate: finali.filter((e) => e.esito === null).map((e) => e.chiave),
+        righe: righeRilette(letture),
         risposto: lista.some((e) => letture.get(e.chiave)?.risposto === true),
       };
     } catch {
@@ -817,17 +906,24 @@ export class SyncRepository {
     const chiave = chiaveEsito((el.logs || [])[0] || {});
     // SENTINEL_S2B_FINE_CON_TARGA -- the end names its gesture (S2b).
     const client_op_id = targaDi(el);
-    this._aperte.set(chiave, { inviataMs });
+    const mia = { inviataMs };
+    this._aperte.set(chiave, mia);
+    // SENTINEL_QV_FINE_SUPERATA -- found on the Mini by a reread, the presa may have been
+    // undone since: its own answer, when it comes at last, does not put it back.
+    const chiudi = () => {
+      const superata = this._aperte.get(chiave) !== mia;
+      if (!superata) this._aperte.delete(chiave);
+      return { superata };
+    };
     chiamata.then(
       async (valore) => {
-        this._aperte.delete(chiave);
         this._unreachable = false;
         this._timbraRisposta();
-        await this._dopoLaConsegna(el, valore);
-        this._notifica({ chiave, tipo: "registrata", client_op_id });
+        const righe = await this._dopoLaConsegna(el, valore, chiudi());
+        this._notifica({ chiave, tipo: "registrata", client_op_id, righe });
       },
       (err) => {
-        this._aperte.delete(chiave);
+        chiudi();
         const codice = err && err.code;
         if (codice && codice !== "DB_UNAVAILABLE") {
           this._unreachable = false;
@@ -1248,6 +1344,9 @@ export class SyncRepository {
     // `ritentabile` is the outcome that leaves the element pending without
     // charging an attempt: the server did not fail, the phone's store did.
     this._timbraRisposta();
+    // SENTINEL_QV_RIMASTA_CONSEGNATA -- the copy has these rows since the tap, and the
+    // element was their shield: once it is gone, a read asked before would cover them.
+    this._noti.impara(righeAccettate(element, risposta));
     const corpo = Array.isArray(risposta) ? risposta[0] : risposta;
     if (corpo && corpo.avviso && typeof corpo.avviso === "object") {
       const scritto = await this._avvisaSuIntervalloMinimo(element, rows, corpo.avviso);

@@ -78,7 +78,7 @@ const STATI_DA_PRENDERE = Object.freeze(['prevista', 'ricalcolata']);
 /**
  * Project a PlanEntry to its LogAssunzione shape for persistence.
  * The caller (repository.upsertLog) handles the actual write. Exported for the
- * plan built with no request after a farmaco is saved (state/actions.js).
+ * second phone of the tests (test/postoNelTempo.js).
  *
  * @param {import('./types.js').PlanEntry} entry
  * @returns {import('./types.js').LogAssunzione}

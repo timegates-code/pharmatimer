@@ -782,7 +782,7 @@ export class LocalRepository {
   // left open, and nothing is ever enqueued: these values are the truth of
   // the local-only path, not stubs.
   async rileggiEsiti() {
-    return { esiti: [], registrate: [], risposto: false };
+    return { esiti: [], registrate: [], righe: [], risposto: false };
   }
 
   /** The list of the farmaci with their rows: here the phone is the truth. */

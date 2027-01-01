@@ -12,9 +12,10 @@ import {
   applyRecupero,
   applyRipristino,
   applyAnnullaAssunzione,
-  buildLogWrite,
 } from '../domain/recalc.js';
 import { buildMultiDayPlan } from '../domain/planBuilder.js';
+// SENTINEL_QV_IMPORT_REGISTRO
+import { creaRegistro } from '../domain/registro.js';
 import { cambiaOrario } from '../domain/cambioOrario.js';
 import { firmaOrari } from '../domain/firmaOrari.js';
 // CP4 par.6.172/175: opt-in seed loader for completeOnboarding('demo').
@@ -271,6 +272,72 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
 
 
   // ----------------------------------------------------------
+  // The log as this phone knows it, and the plan drawn from it
+  // ----------------------------------------------------------
+  // SENTINEL_QV_PIANO_DAL_REGISTRO
+  // Cause 5 of the phase 1, warnings 6 and 15 (2027-01-01). The plan on screen is the log
+  // read last, the gestures the Mini has confirmed since, and the ones on their way:
+  // domain/registro.js says which row stands. Whatever changes it -- a read, a gesture that
+  // does not go through, a save, another profile -- draws it again from there, and never
+  // from a picture of before: a picture brings back what the others have changed meanwhile.
+  const registro = creaRegistro();
+
+  // SENTINEL_QV_UN_DISEGNO_DOPO
+  // The plan sent last, until the state shows it: getState() follows a dispatch one drawing
+  // later (AppContext). A gesture made in between started from the plan of before, and put
+  // back to take a dose that a reread had just found taken.
+  let mandato = null;
+
+  const schermo = {
+    /** The plan as the next drawing shows it, and the day it is of. */
+    adesso() {
+      const { plan, lastBuiltForDay: giorno } = getState();
+      return mandato !== null && mandato.sopra === plan ? mandato : { plan, giorno };
+    },
+
+    /** Every plan goes to the state from here. A gesture does not change its day. */
+    manda(azione) {
+      const { plan, lastBuiltForDay: giorno = schermo.adesso().giorno } = azione.payload;
+      mandato = { plan, giorno, sopra: getState().plan };
+      dispatch(azione);
+    },
+
+    /**
+     * The plan of that day again, from the log as it is now: the farmaci, the rows and the
+     * profile are the ones of `stato`.
+     */
+    disegna(giorno, stato = getState()) {
+      const { profiloAttivo: profilo, farmaci, orari } = stato;
+      if (profilo) schermo.manda({ type: 'REBUILD_PLAN', payload: pianoDi(giorno, { profilo, farmaci, orari }) });
+    },
+
+    /**
+     * After a gesture that did not go through, or that the Mini took only in part, and
+     * after the reread of a dose. NEVER throws: an outcome is still to be written.
+     */
+    ridisegna() {
+      try {
+        schermo.disegna(schermo.adesso().giorno ?? selectToday(getState()));
+      } catch {
+        // the reread that follows says it
+      }
+    },
+  };
+
+  /** The plan of a day from the log as it is now, and the prese of the doses that left it. */
+  function pianoDi(giorno, { profilo, farmaci, orari }) {
+    const startDate = addDays(giorno, -PLAN_DAYS_BEFORE);
+    const righe = registro.righe();
+    return {
+      plan: costruisciPiano({
+        profilo, farmaci, orari, today: giorno, logAssunzioni: righe.filter((l) => l.data >= startDate),
+      }),
+      lastBuiltForDay: giorno,
+      preseUscite: righe.filter((l) => l.data < startDate && l.stato === 'presa'),
+    };
+  }
+
+  // ----------------------------------------------------------
   // S2a -- the outcomes of the registrations, and the reread
   // ----------------------------------------------------------
   // SENTINEL_S2A_RILETTURA_THUNK
@@ -291,6 +358,47 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     return bloccaCard(e) && !esiti.inVolo(e.chiave);
   }
 
+  /**
+   * SENTINEL_QV_ESITO_COL_SUO_PIANO
+   * Warning 6 of the phase 1 (2027-01-01): an outcome goes away only together with a plan
+   * that shows its dose as the Mini holds it. The rows just read go into the log, the plan
+   * is drawn from it, and only then the outcomes change: nobody ever sees PRESA in between.
+   * The whole plan is read again behind, and may take its time, or fall on the copy.
+   * @param {{righe?: object[], registrate?: string[], esiti?: object[]}} letti what the
+   *   Mini said (SyncRepository.rileggiEsiti)
+   * @param {(righe: object[]) => void} impara how those rows go into the log
+   */
+  function chiudiEsiti({ righe, registrate, esiti: nuovi }, impara) {
+    if (Array.isArray(righe) && righe.length > 0) {
+      impara(righe);
+      schermo.ridisegna();
+    }
+    esiti.rimuovi(registrate);
+    esiti.imposta(nuovi);
+  }
+
+  /**
+   * Ask the Mini how the gestures of these outcomes ended, and show it. NEVER sends.
+   * SENTINEL_QV_ESITO_DI_CUI_SI_CHIEDE -- the answer travels too. An outcome that is not the
+   * one asked about any more went away with its plan, or belongs to a newer gesture: the
+   * answer leaves it alone, or "Non registrata" would come back on a dose just registered.
+   * @param {object[]} aperti records of the map, as they are there
+   */
+  async function rileggiEMostra(aperti) {
+    if (typeof repo.rileggiEsiti !== 'function') return null;
+    const chiesta = registro.chiedi();
+    const letti = await repo.rileggiEsiti(aperti);
+    if (letti) {
+      const { righe, registrate = [], esiti: nuovi = [] } = letti;
+      const ancora = (chiave) => aperti.some((e) => e.chiave === chiave && esiti.tutti()[chiave] === e);
+      chiudiEsiti(
+        { righe, registrate: registrate.filter(ancora), esiti: nuovi.filter((e) => ancora(e.chiave)) },
+        (rilette) => registro.riletto(chiesta, rilette, { chieste: aperti.map((e) => e.chiave) })
+      );
+    }
+    return letti;
+  }
+
   async function rileggiEsiti({ forza = false } = {}) {
     try {
       const adesso = Date.now();
@@ -303,16 +411,8 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const aperti = Object.values(esiti.tutti()).filter(daRileggere);
       const latch = getState().senzaCollegamento === true;
       if (aperti.length === 0 && !latch) return;
-      let risposto = false;
-      if (aperti.length > 0 && typeof repo.rileggiEsiti === 'function') {
-        const r = await repo.rileggiEsiti(aperti);
-        if (r) {
-          esiti.rimuovi(r.registrate);
-          esiti.imposta(r.esiti);
-          risposto = r.risposto === true;
-        }
-      }
-      if (latch || risposto) {
+      const letti = aperti.length > 0 ? await rileggiEMostra(aperti) : null;
+      if (latch || letti?.risposto === true) {
         try {
           await rebuildPlan();
         } catch {
@@ -357,7 +457,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
         return;
       }
       if (evento.tipo === 'registrata') {
-        esiti.rimuovi([evento.chiave]);
+        chiudiEsiti({ righe: evento.righe, registrate: [evento.chiave] }, registro.impara);
         void rebuildPlan().catch(() => {});
         void raccogliCoda({ dispatch, repo });
         return;
@@ -391,6 +491,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     } catch {
       esito = { esito: 'errore' };
     }
+    // SENTINEL_QV_RIMASTA_A_SCHERMO -- written now, or found there from another phone: the
+    // card says it at once. There is no outcome on it to hold PRESA back, and the plan read
+    // below may never come.
+    ascoltaIlGuardiano(schermo.adesso().giorno ?? selectToday(getState()));
+    schermo.ridisegna();
     await caricaRimaste();
     await raccogliCoda({ dispatch, repo });
     esiti.risalva();
@@ -445,12 +550,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
         ...valoriDellaDose(riga),
       };
       esiti.imposta([rec]);
-      const r =
-        typeof repo.rileggiEsiti === 'function' ? await repo.rileggiEsiti([rec]) : null;
-      if (r) {
-        esiti.rimuovi(r.registrate);
-        esiti.imposta(r.esiti);
-      }
+      await rileggiEMostra(Object.values(esiti.tutti()).filter((e) => e.chiave === rec.chiave));
     }
     esiti.risalva();
     try {
@@ -484,8 +584,6 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // The saves and deletions so far: a list, or a log, read before one of them
   // never writes over it.
   let salvataggi = 0;
-  // The log as it was read last, for a plan built with no request.
-  let registroLetto = [];
   // Per form: the change of its last "Salva" whose outcome is not known, with the day
   // of the tap, for the sheet to show when the list says it was written.
   const cambiInDubbio = new Map();
@@ -581,34 +679,10 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
 
   /**
    * SENTINEL_FO_MOSTRA_SUBITO
-   * The log as it is now, with no request that may not come back: the rows read
-   * last, under the doses on screen, which carry the gestures made since. A
-   * registered presa stays registered.
+   * The plan from what the phone knows, with no request that may not come back, for these
+   * farmaci, rows and profile. A registered presa stays registered.
    */
-  function registroDiAdesso(stato) {
-    const righe = new Map(registroLetto.map((l) => [chiaveEsito(l), l]));
-    for (const e of stato.plan ?? []) {
-      if (e.stato === 'prevista') righe.delete(e.key);
-      else righe.set(e.key, buildLogWrite(e));
-    }
-    return [...righe.values()];
-  }
-
-  /** The plan from what the phone holds, for these farmaci, rows and profile. */
-  function pianoSubito({ profilo, farmaci, orari }) {
-    const stato = getState();
-    const registro = registroDiAdesso(stato);
-    const today = selectToday(stato);
-    const startDate = addDays(today, -PLAN_DAYS_BEFORE);
-    const uscite = registro.filter((l) => l.data < startDate && l.stato === 'presa');
-    return {
-      plan: costruisciPiano({
-        profilo, farmaci, orari, today, logAssunzioni: registro.filter((l) => l.data >= startDate),
-      }),
-      lastBuiltForDay: today,
-      preseUscite: [...(stato.preseUscite ?? []), ...uscite],
-    };
-  }
+  const pianoSubito = (programma) => pianoDi(selectToday(getState()), programma);
 
   /**
    * These farmaci and rows, in the list and in Oggi at once. The page timers and the
@@ -618,7 +692,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const { profiloAttivo: profilo } = getState();
     dispatch({ type: 'SET_FARMACI', payload: farmaci });
     dispatch({ type: 'SET_ORARI', payload: orari });
-    if (profilo) dispatch({ type: 'REBUILD_PLAN', payload: pianoSubito({ profilo, farmaci, orari }) });
+    if (profilo) schermo.manda({ type: 'REBUILD_PLAN', payload: pianoSubito({ profilo, farmaci, orari }) });
   }
 
   // ----------------------------------------------------------
@@ -663,14 +737,14 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const memoria = leggiOreTenute();
     const nuova = { ...memoria };
     const cambi = [];
+    const { plan, giorno } = schermo.adesso();
     try {
-      const registro = registroDiAdesso(stato);
       for (const { prima, dopo } of coppie) {
         const { id, nome } = dopo.farmaco;
         const sue = memoria[id] ?? [];
         const c = cambiaOrario({
-          prima, dopo, registro, oggi, adessoMs: date.getTime(), tenute: sue, esiti: esiti.tutti(),
-          piano: stato.plan ?? [], giornoDelPiano: stato.lastBuiltForDay ?? oggi,
+          prima, dopo, registro: registro.righe(), oggi, adessoMs: date.getTime(), tenute: sue, esiti: esiti.tutti(),
+          piano: plan ?? [], giornoDelPiano: giorno ?? oggi,
         });
         if (c.uguale) continue;
         cambi.push({ farmacoId: id, nome, giorno: oggi, prima, firma: c.firma, righe: c.righe });
@@ -750,19 +824,40 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // ----------------------------------------------------------
 
   /**
-   * The log for a plan of these days, read ONE DAY EARLIER for the prese of the
+   * The log for the plan of a day, read ONE DAY EARLIER for the prese of the
    * doses that left the plan at midnight. SENTINEL_RA_UN_GIORNO_PRIMA -- answer
    * to the stop of 2026-12-30: the plan takes the rows of its own days only; the
    * others serve the rules 2 and 3 of domain/postoDellaDose.js. With the Mini
    * unreachable the same days come from the copy on the phone.
+   *
+   * SENTINEL_QV_IL_NUMERO_PRIMA -- its number is taken before asking: what happens while
+   * it travels is newer than what it brings.
+   * @returns {Promise<string>} the day to draw: the one asked for. But when midnight has
+   *   come in the meantime the one on screen, or a slow read would bring yesterday back;
+   *   the minute asks for the new day
    */
-  async function leggiRegistro(startDate, endDate) {
+  async function leggiRegistro(giorno) {
+    const startDate = addDays(giorno, -PLAN_DAYS_BEFORE);
+    const endDate = addDays(giorno, PLAN_DAYS_AFTER);
+    const chiesta = registro.chiedi();
     const righe = await repo.getLogByRange(addDays(startDate, -1), endDate);
-    registroLetto = righe;
-    return {
-      logAssunzioni: righe.filter((l) => l.data >= startDate),
-      preseUscite: righe.filter((l) => l.data < startDate && l.stato === 'presa'),
-    };
+    // Said, and the plan stays: a log that does not read is not a day with nothing taken.
+    if (!Array.isArray(righe)) throw new Error('Errore nel ricalcolo del piano');
+    const copia = typeof repo.dallaCopia === 'function' && repo.dallaCopia(righe);
+    registro.accogli(chiesta, righe, { copia });
+    if (copia) ascoltaIlGuardiano(giorno);
+    return selectToday(getState()) === giorno ? giorno : schermo.adesso().giorno ?? giorno;
+  }
+
+  /**
+   * SENTINEL_QV_GUARDIANO_PIU_NUOVO
+   * The guardian hears from the Mini more than it tells (SyncRepository.noto). A read that
+   * falls on the copy brings it here with the rows, as the copy has it: without, a dose of
+   * which the Mini had given an open row kept PRESA, and the copy knew it was taken.
+   */
+  function ascoltaIlGuardiano(giorno) {
+    if (typeof repo.noto !== 'function') return;
+    registro.unisci(repo.noto(addDays(giorno, -PLAN_DAYS_BEFORE - 1), addDays(giorno, PLAN_DAYS_AFTER)));
   }
 
   async function init() {
@@ -808,18 +903,14 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       }
 
       const today = selectToday(getState());
-      const startDate = addDays(today, -PLAN_DAYS_BEFORE);
-      const endDate = addDays(today, PLAN_DAYS_AFTER);
-      const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
+      await leggiRegistro(today);
       // SENTINEL_S2B_COPIA_ALL_APERTURA
       // S2b, decision 1 and 19: the reads above may have fallen on the copy.
       // The latch and the age of the copy reach the state here, after them:
       // the collection at the top of init ran before any request.
       raccogliStatoCopia({ dispatch, repo });
 
-      const plan = costruisciPiano({ profilo: profiloAttivo, farmaci, orari, logAssunzioni, today });
-
-      dispatch({
+      schermo.manda({
         type: 'INIT_SUCCESS',
         payload: {
           impostazioni,
@@ -827,9 +918,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
           profiloAttivo,
           farmaci,
           orari,
-          plan,
-          lastBuiltForDay: today,
-          preseUscite,
+          ...pianoDi(today, { profilo: profiloAttivo, farmaci, orari }),
         },
       });
 
@@ -879,25 +968,12 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const state = getState();
     if (!state.profiloAttivo) return;
     try {
-      const today = selectToday(state);
-      const startDate = addDays(today, -PLAN_DAYS_BEFORE);
-      const endDate = addDays(today, PLAN_DAYS_AFTER);
-      const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
+      const giorno = await leggiRegistro(selectToday(state));
       raccogliStatoCopia({ dispatch, repo });
       // SENTINEL_FO_STATO_DI_ADESSO -- the farmaci as they are now, and not as they
       // were when the log was asked for: one saved in the meantime stays in Oggi.
       const adesso = getState();
-      const plan = costruisciPiano({
-        profilo: adesso.profiloAttivo ?? state.profiloAttivo,
-        farmaci: adesso.farmaci,
-        orari: adesso.orari,
-        logAssunzioni,
-        today,
-      });
-      dispatch({
-        type: 'REBUILD_PLAN',
-        payload: { plan, lastBuiltForDay: today, preseUscite },
-      });
+      schermo.disegna(giorno, adesso);
     } catch (err) {
       dispatch({
         type: 'SET_ERROR',
@@ -921,7 +997,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // the Mini: a dose registered before the failure shows the Mini again.
   async function applica(args, chiaveGesto) {
     const result = await commitApplyResult({
-      dispatch, getState, repo, esiti, chiaveGesto,
+      dispatch, getState, repo, esiti, chiaveGesto, registro, schermo,
       ...args,
     });
     if (result && result.ricostruisci) {
@@ -944,14 +1020,15 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // registered.
   function contestoGesto(escludi) {
     const stato = getState();
+    const { plan } = schermo.adesso();
     const adessoMs = resolveNow(stato).date.getTime();
     const nMin = N_DA_REGISTRARE_MIN;
-    const protette = chiaviDaRegistrare(stato.plan, adessoMs, { escludi, nMin });
+    const protette = chiaviDaRegistrare(plan, adessoMs, { escludi, nMin });
     // SENTINEL_RA_PROTETTE_PER_UNA_PRESA -- the presa declared on the target
     // does not count: this gesture takes its place, and the next dose moves as
     // if the first attempt had gone through.
-    const prese = preseDichiarate(stato.plan, esiti.tutti(), stato.preseUscite).filter((p) => p.key !== escludi);
-    for (const e of stato.plan ?? []) {
+    const prese = preseDichiarate(plan, esiti.tutti(), stato.preseUscite).filter((p) => p.key !== escludi);
+    for (const e of plan ?? []) {
       if (e.key !== escludi && daRegistrarePerUnaPresa(e, { prese, adessoMs, nMin })) protette.add(e.key);
     }
     // SENTINEL_S2B_PROTETTE_INCERTE -- answer to the first closing of
@@ -1113,21 +1190,23 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const lettura = await repo.leggiDoseDalMini(dose);
       if (!lettura || !lettura.risposto) return nonPartita(CAUSE.NON_PARTITA);
       const riga = lettura.riga;
+      // SENTINEL_QV_DOSE_LETTA -- the plan shows the dose as the Mini has just given it,
+      // before anything else: taken on another phone (warning 6, a sixth seat), or saltata
+      // there, for the undo below to start from. It used to be read with the whole plan,
+      // that may never come.
+      if (riga) {
+        registro.impara([{ ...riga, ...dose }]);
+        schermo.ridisegna();
+      }
       if (riga && (riga.stato === 'presa' || riga.stato === 'sospesa')) {
         return nonPartita(CAUSE.CHIUSA, { stato_mini: riga.stato, ora_mini: riga.ora_effettiva ?? null });
       }
       saltataSulMini = Boolean(riga) && riga.stato === 'saltata';
     }
 
-    if (!voceFuori && saltataSulMini && selectEntryByKey(getState(), entryKey)?.stato !== 'saltata') {
-      // The plan is behind the Mini: rebuilt, so that the undo starts from the
-      // dose the Mini holds.
-      try {
-        await rebuildPlan();
-      } catch {
-        // advisory only
-      }
-      if (selectEntryByKey(getState(), entryKey)?.stato !== 'saltata') return nonPartita(CAUSE.ALTRO);
+    if (!voceFuori && saltataSulMini) {
+      const adesso = schermo.adesso().plan.find((e) => e.key === entryKey);
+      if (adesso?.stato !== 'saltata') return nonPartita(CAUSE.ALTRO);
     }
 
     if (saltataSulMini) {
@@ -1275,7 +1354,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       return { ok: false, testo: testoProfiloNonRiuscito({ azione, causa: 'telefono' }) };
     }
     const adesso = getState();
-    dispatch({
+    schermo.manda({
       type: 'APPLY_CAMBIO_PROFILO',
       payload: {
         profiloAttivo: profilo,
@@ -1539,18 +1618,11 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // made it old by the time the log is read. The profile is the one of then: it may
   // have changed in the meantime.
   async function rebuildPlanFromFresh({ farmaci, orari, vale }) {
-    const today = selectToday(getState());
-    const startDate = addDays(today, -PLAN_DAYS_BEFORE);
-    const endDate = addDays(today, PLAN_DAYS_AFTER);
-    const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
-    const { profiloAttivo: profilo } = getState();
-    if (!vale() || !profilo) return;
+    const giorno = await leggiRegistro(selectToday(getState()));
+    const { profiloAttivo } = getState();
+    if (!vale()) return;
     raccogliStatoCopia({ dispatch, repo });
-    const plan = costruisciPiano({ profilo, farmaci, orari, logAssunzioni, today });
-    dispatch({
-      type: 'REBUILD_PLAN',
-      payload: { plan, lastBuiltForDay: today, preseUscite },
-    });
+    schermo.disegna(giorno, { profiloAttivo, farmaci, orari });
   }
 
   /**
@@ -1909,6 +1981,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // S2a: the outcomes go with the data they were about. So do the saves whose
       // outcome was not known, and the hours a change had kept.
       esiti.sostituisci({});
+      registro.svuota();
       dimenticaIncerti(() => true);
       cambiInDubbio.clear();
       svuotaOreTenute();

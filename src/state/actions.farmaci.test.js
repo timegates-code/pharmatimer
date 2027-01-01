@@ -198,17 +198,12 @@ describe('actions.updateFarmaco', () => {
   });
 
   it('una presa registrata resta registrata nel piano che si vede subito, senza rileggere il Mini', async () => {
-    const { box, actions } = crea({
-      stato: {
-        ...stato,
-        plan: [{
-          key: `${OGGI}-5-1`, dateStr: OGGI, farmaco: PRIMA.farmaco, orario: PRIMA.orari[0], ora_prevista: '08:00',
-          ora_ricalcolata: null, ora_ricalcolata_originale: null, ora_effettiva: `${OGGI}T06:50:00`, delta_minuti: -70,
-          gap_minuti: 0, gap_originale: 0, recupero_minuti: 0, stato: 'presa', dose_prec_saltata: false,
-        }],
-      },
-      repo: { getLogByRange: vi.fn(() => new Promise(() => {})) },
-    });
+    // Registered by its tap: until 2027-01-01 the plan was made again from the doses on
+    // screen, and this test put the presa there and nowhere else.
+    const { box, repo, actions } = crea({ stato, repo: { upsertLogsBatch: vi.fn(async (righe) => righe) } });
+    await actions.rebuildPlan();
+    await actions.presa(`${OGGI}-5-1`, { dataEffettiva: OGGI, oraEffettiva: '06:50' });
+    repo.getLogByRange.mockImplementation(() => new Promise(() => {}));
     await actions.updateFarmaco(5, { note: 'x' }, ORARI_NEW, INVIO);
     const presa = box.state.plan.find((e) => e.key === `${OGGI}-5-1`);
     expect(presa).toMatchObject({ stato: 'presa', ora_effettiva: `${OGGI}T06:50:00`, delta_minuti: -70 });

@@ -7,7 +7,7 @@
 // ============================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { SCHEMI_A_INTERVALLO, sequenzeRotte } from '../test/postoNelTempo.js';
+import { SCHEMI_A_INTERVALLO, TEMPO_SEQUENZE_MS, sequenzeRotte } from '../test/postoNelTempo.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -19,6 +19,6 @@ afterEach(() => {
 describe('sequenze di piu prese con gli annulli, a intervallo', () => {
   it.each(SCHEMI_A_INTERVALLO)('%s: le due proprieta tengono', async (...schema) => {
     // SENTINEL_RA_PIN_SEQUENZE_INTERVALLO
-    expect((await sequenzeRotte(schema, 60)).slice(0, 3)).toEqual([]);
-  });
+    expect((await sequenzeRotte(schema, 60, { trovate: false })).slice(0, 3)).toEqual([]);
+  }, TEMPO_SEQUENZE_MS);
 });

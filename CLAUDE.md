@@ -457,6 +457,15 @@ scrivono prima dell'invio, e il piano li legge in una sede sola, `costruisciPian
 di `src/state/actions.js`. `schedaFarmaco` dice che cosa manca alla scheda del
 farmaco per salvarla.
 
+Che cosa il telefono sa di ogni dose lo tiene `src/domain/registro.js` (2027-01-01,
+causa 5): una riga per dose, col momento in cui e stata chiesta o confermata. Una
+lettura non copre un gesto piu nuovo di lei, un gesto che non riesce toglie solo le
+sue righe, e la copia non copre mai il Mini. Ne tengono uno `actions.js`, che ne
+disegna ogni piano (`schermo`), e `SyncRepository`, che ne scrive la copia e sa di
+piu: quello che ha sentito dal Mini per la sola copia lo da con `noto`. Un esito se
+ne va solo dopo che il piano mostra la sua dose com'e sul Mini: `chiudiEsiti` di
+`actions.js`, e il ramo del fallimento di `applyHelper.js`.
+
 Stato, `src/state/`: reducer puro piu thunk. `actions.js` orchestra lo I/O
 sul repo e le transizioni via dispatch, mentre il dominio resta puro.
 `AppContext.jsx` possiede il reducer e un solo `setInterval(TICK_INTERVAL_MS)`

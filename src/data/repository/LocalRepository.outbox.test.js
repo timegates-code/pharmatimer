@@ -512,6 +512,7 @@ describe("LocalRepository.outbox -- cursore e contatore (CS-4.24)", () => {
     await expect(repo.rileggiEsiti([{ chiave: "x" }])).resolves.toEqual({
       esiti: [],
       registrate: [],
+      righe: [],
       risposto: false,
     });
     expect(repo.richiestaAperta("x")).toBe(false);

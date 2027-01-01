@@ -599,7 +599,10 @@ describe("SyncRepository", () => {
       await vi.advanceTimersByTimeAsync(1);
 
       // S2b: the end carries the targa of its request (SENTINEL_S2B_PIN_TARGA_DELLA_FINE).
-      expect(eventi).toEqual([{ chiave: "2026-07-24-1-2", tipo: "registrata", client_op_id: expect.any(String) }]);
+      // Since 2027-01-01 also the rows the Mini accepted, for the plan to show.
+      expect(eventi).toEqual([
+        { chiave: "2026-07-24-1-2", tipo: "registrata", client_op_id: expect.any(String), righe: [PRESA] },
+      ]);
       expect(sync.richiestaAperta("2026-07-24-1-2")).toBe(false);
     });
 
@@ -1044,7 +1047,7 @@ describe("SyncRepository", () => {
       const { err, targa, eventi } = await richiestaAperta("ok");
       expect(targa).toEqual(expect.any(String));
       expect(err.esiti[0]).toMatchObject({ esito: "da_verificare", client_op_id: targa });
-      expect(eventi).toEqual([{ chiave: "2026-07-24-1-2", tipo: "registrata", client_op_id: targa }]);
+      expect(eventi).toEqual([{ chiave: "2026-07-24-1-2", tipo: "registrata", client_op_id: targa, righe: [PRESA] }]);
     });
 
     it("T2 il rifiuto tardivo porta la targa della sua richiesta", async () => {

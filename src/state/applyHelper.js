@@ -5,12 +5,17 @@
 // ============================================================
 //
 // Flow:
-//   1. snapshot plan
-//   2. pure domainCall (may throw DomainError)
-//   3. dispatch COMMIT_APPLY_RESULT { plan, prompt }
-//   4. persist logWrites atomically via repo.upsertLogsBatch
-//   5. on fail: SET_PLAN(snapshot) + maybe DISMISS_PROMPT + SET_ERROR
-//      kind=repo
+//   1. pure domainCall on the plan of now (may throw DomainError)
+//   2. the rows of the gesture join the log as on their way, and
+//      COMMIT_APPLY_RESULT { plan, prompt } shows it
+//   3. persist logWrites atomically via repo.upsertLogsBatch
+//   4. done: the rows the Mini accepted are in the log (domain/registro.js)
+//   5. on fail: the rows of this gesture leave the log, the plan is drawn again
+//      from it + maybe DISMISS_PROMPT + SET_ERROR kind=repo
+//
+// Until 2027-01-01 step 5 put back the picture of the plan taken at the tap, and
+// with it took away what had come since: the presa of another dose, the plan of a
+// new day (warning 15 of the phase 1).
 //
 // The list of the prese, with its two options and their rollbacks, is gone
 // since decision 8 of 2026-12-30: a presa is undone from its own card, never as
@@ -32,6 +37,8 @@ import {
   bersaglioDi,
   valoriDellaDose,
 } from '../domain/esitoRegistrazione.js';
+// SENTINEL_QV_IMPORT_APPLYHELPER
+import { creaRegistro } from '../domain/registro.js';
 // SENTINEL_S2B_IMPORT_APPLYHELPER
 import { testoAnnullamentoRifiutato } from '../utils/testi.js';
 
@@ -70,7 +77,26 @@ import { testoAnnullamentoRifiutato } from '../utils/testi.js';
  *           S2b: the gesture is on a dose that left the plan (decision 14).
  *           The domain call runs on a plan of its own, so nothing here writes
  *           the plan, and nothing rolls it back.
+ * @property {ReturnType<typeof creaRegistro>} [registro]
+ *           The log as this phone knows it: the gesture is in it from the tap.
+ * @property {{adesso: () => {plan: any}, manda: (azione: object) => void, ridisegna: () => void}} [schermo]
+ *           The one writer of the plan (state/actions.js). Both have a default
+ *           for the tests that call this function by itself.
  */
+
+/**
+ * SENTINEL_QV_CONFERMATE_AL
+ * The moment the Mini had taken the rows of a gesture, the last of them. The guardian knows
+ * it, and answers later: before, it reads those days again. undefined, now, when there is no
+ * guardian.
+ */
+function confermateAl(repo, righe) {
+  if (typeof repo.noto !== 'function') return undefined;
+  const momenti = righe.map((l) => (
+    repo.noto(l.data, l.data).find((n) => chiaveEsito(n.riga) === chiaveEsito(l))?.confermata ?? 0
+  ));
+  return Math.max(0, ...momenti) || undefined;
+}
 
 /**
  * @param {CommitArgs} args
@@ -80,6 +106,8 @@ export async function commitApplyResult({
   dispatch, getState, repo, domainCall, op = null,
   esiti = null, chiaveGesto = null,
   rendiFallimento = false, fuoriPiano = false, pianoDelGesto = null,
+  registro = creaRegistro(),
+  schermo = { adesso: getState, manda: dispatch, ridisegna: () => {} },
 }) {
   // s.6.261 -- LIVELLO 1 della clausola di irraggiungibilita (Q-NOVEMTRIG-1=A).
   // The gesture verb is the ONLY thing the outbox cannot derive: the delivery
@@ -91,8 +119,8 @@ export async function commitApplyResult({
   // It throws outside production only: here a safe degradation EXISTS (the
   // parking lot), so production never throws at all.
   // PLACEMENT IS LOAD-BEARING: the very same check at the persist site would
-  // fall inside the try/catch below, whose rollback restores the plan
-  // snapshot -- the card would go back to "da prendere" (M1) and a gesture
+  // fall inside the try/catch below, whose rollback takes the gesture out of
+  // the plan -- the card would go back to "da prendere" (M1) and a gesture
   // already annotated would look lost (M2).
   // Up here, above every dispatch, there is nothing to roll back, so outside
   // production the omission can be LOUD: an eighth gesture that forgets its
@@ -109,15 +137,14 @@ export async function commitApplyResult({
     );
   }
 
-  // --- Snapshot BEFORE any dispatch (rollback source of truth). ---
   // SENTINEL_S2B_FUORI_PIANO_SNAPSHOT -- a gesture out of the plan runs on its
   // own one-entry plan, never on the plan of Oggi.
-  const snapshotPlan = fuoriPiano ? pianoDelGesto : getState().plan;
+  const pianoDiAdesso = fuoriPiano ? pianoDelGesto : schermo.adesso().plan;
 
   // 1. Pure domain call — may raise DomainError.
   let result;
   try {
-    result = domainCall(snapshotPlan);
+    result = domainCall(pianoDiAdesso);
   } catch (err) {
     if (err instanceof DomainError) {
       // S2b: the refused undo carries when it will be admitted; the banner
@@ -152,10 +179,13 @@ export async function commitApplyResult({
     return { ok: false };
   }
 
+  // SENTINEL_QV_GESTO_IN_VIAGGIO -- from here on no read takes it off the screen.
+  const gesto = registro.parte(result.logWrites);
+
   // 2. Optimistic commit. Not for a gesture out of the plan: its plan is its
   // own, and the plan of Oggi does not hold its dose.
   if (!fuoriPiano) {
-    dispatch({
+    schermo.manda({
       type: 'COMMIT_APPLY_RESULT',
       payload: { plan: result.plan, prompt: result.prompt },
     });
@@ -205,18 +235,28 @@ export async function commitApplyResult({
   const soloLaToccata = (chiave) => chiave === chiaveGesto;
 
   // 3. Persist atomically.
+  let accettate = result.logWrites ?? [];
   try {
     if (result.logWrites && result.logWrites.length > 0) {
-      await repo.upsertLogsBatch(result.logWrites, op);
+      const scritte = await repo.upsertLogsBatch(result.logWrites, op);
+      // Nothing said of the rows: all of them.
+      if (Array.isArray(scritte) && scritte.length > 0) accettate = scritte;
     }
   } catch (err) {
     if (scriveEsiti) esiti.fineVolo(chiaveGesto);
-    // Rollback composed from existing actions. A gesture out of the plan
-    // wrote nothing in the plan, so it rolls nothing back.
-    if (!fuoriPiano) {
-      dispatch({ type: 'SET_PLAN', payload: snapshotPlan });
-      if (result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
-    }
+    // SENTINEL_QV_SOLO_LE_SUE -- the rows of this gesture leave the log, and the
+    // plan is drawn again without them: what came since the tap stays. A gesture
+    // out of the plan wrote nothing in the plan, so it rolls nothing back.
+    registro.cade(gesto);
+    // SENTINEL_QV_RILETTA_DOPO_IL_FALLIMENTO -- unless the reread that follows a
+    // failure has found the dose registered, by this gesture or by another phone
+    // (warning 6): then the plan shows it before its outcome goes away below.
+    const rilette = Array.isArray(err?.righe) ? err.righe : [];
+    registro.riletto(err?.chiesta ?? gesto, rilette, {
+      chieste: (result.logWrites ?? []).slice(0, 1).map((l) => chiaveEsito(l)),
+    });
+    if (!fuoriPiano || rilette.length > 0) schermo.ridisegna();
+    if (!fuoriPiano && result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
 
     // SENTINEL_S2B_RENDI_FALLIMENTO -- a step of "Correggi a presa": the
     // caller writes the outcome on the card of the presa, no banner.
@@ -232,7 +272,7 @@ export async function commitApplyResult({
 
     // SENTINEL_S2A_ESITI_SULLE_CARD
     // S2a: a registration that did not go through is shown on its card, and
-    // raises no banner. The plan went back to the snapshot above; the caller
+    // raises no banner. The gesture left the plan above; the caller
     // rebuilds it from the Mini (`ricostruisci`), so a dose registered before
     // the failure shows the Mini's state again.
     if (err?.code === 'REGISTRAZIONE' && scriveEsiti) {
@@ -255,6 +295,15 @@ export async function commitApplyResult({
     return { ok: false };
   }
 
+  // SENTINEL_QV_SOLO_ACCETTATE -- registered: the rows the Mini took are in the log
+  // now, and a read asked before it took them does not cover them. It may have kept the
+  // dose after where it was: then its card goes back at once to the hour the Mini has,
+  // and nobody is asked any more how much of the delay to make up.
+  const entrate = registro.conferma(gesto, accettate, confermateAl(repo, accettate));
+  const mandate = (result.logWrites ?? []).length;
+  if (!fuoriPiano && entrate.length < mandate) schermo.ridisegna();
+  if (!fuoriPiano && accettate.length < mandate && result.prompt) dispatch({ type: 'DISMISS_PROMPT' });
+
   // S2a: registered. No outcome stays on the dose of the gesture.
   if (scriveEsiti) {
     // SENTINEL_RA_PRESA_USCITA -- a presa of a dose that is not in the plan any
@@ -262,7 +311,7 @@ export async function commitApplyResult({
     // way. The row takes the place of the outcome that goes away here, for the
     // rules 2 and 3 of domain/postoDellaDose.js, until the log is read again.
     const presa = result.logWrites.find((l) => l && l.stato === 'presa' && soloLaToccata(chiaveEsito(l)));
-    if (presa && !(getState().plan ?? []).some((e) => e.key === chiaveGesto)) {
+    if (presa && !(schermo.adesso().plan ?? []).some((e) => e.key === chiaveGesto)) {
       dispatch({ type: 'PRESA_USCITA', payload: presa });
     }
     esiti.fineVolo(chiaveGesto);
@@ -271,8 +320,8 @@ export async function commitApplyResult({
 
   // SENTINEL_QTIRANTE_RACCOLTA_WRITEPATH
   // Q-RINTOCCO-3=A / Q-TIRANTE-3=A. SEATED HERE and not inside the try above:
-  // there it would fall into a catch whose rollback restores the plan
-  // snapshot -- the card would go back to "da prendere" (M1) and a gesture
+  // there it would fall into a catch whose rollback takes the gesture out of
+  // the plan -- the card would go back to "da prendere" (M1) and a gesture
   // already annotated would look lost (M2).
   // The rollback path needs no collection: the touch commits ledger AND
   // outbox in ONE transaction (SyncRepository :207-215), so if it aborted

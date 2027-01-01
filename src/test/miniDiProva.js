@@ -14,12 +14,15 @@ export const ILLEGGIBILI = Object.freeze([
   ['il contenuto e JSON, ma non un elenco', async () => '{"detail":"x"}'],
 ]);
 
+const CHIUSI = ['presa', 'saltata', 'sospesa'];
+
 /**
  * @param {{farmaci?: object[], orari?: object[], registro?: object[]}} dati as the Mini
  *   holds them, in the shapes of its answers
  */
 export function miniDiProva({ farmaci = [], orari = [], registro = [] } = {}) {
   const guasti = [];
+  const trattenute = [];
 
   const mini = {
     farmaci,
@@ -32,9 +35,41 @@ export function miniDiProva({ farmaci = [], orari = [], registro = [] } = {}) {
     guasta(rotta, testo, volte = Infinity) {
       guasti.push({ rotta, testo, volte });
     },
-    /** From now on nobody answers on this route. */
-    spegni(rotta) {
-      guasti.push({ rotta, volte: Infinity, spento: true });
+    /** From now on nobody answers on this route; for `volte` times. */
+    spegni(rotta, volte = Infinity) {
+      guasti.push({ rotta, volte, spento: true });
+    },
+    /** From now on every route answers as it did at the beginning. */
+    riaccendi() {
+      guasti.length = 0;
+    },
+    /**
+     * SENTINEL_QV_TRATTIENI
+     * From now on the answers of this route are held, until `basta`: each is made when its
+     * request comes in, out of what the Mini holds then, and leaves when the test lets it
+     * go. That is how a read gets old. With `allAndata` it is the request that is held: the
+     * Mini sees it only when the test lets it go. `lascia` and `perdi` take the ones held
+     * so far, or the first `quante`: the second loses them on the way.
+     */
+    trattieni(rotta, { allAndata = false } = {}) {
+      const t = { rotta, allAndata, ferme: [], attiva: true };
+      trattenute.push(t);
+      const muovi = (come) => (quante = t.ferme.length) => t.ferme.splice(0, quante).forEach((f) => f[come]());
+      return {
+        ferme: () => t.ferme.length,
+        lascia: muovi('parte'),
+        perdi: muovi('cade'),
+        basta() {
+          t.attiva = false;
+        },
+      };
+    },
+    /** Nothing is held any more, and what was goes. */
+    libera() {
+      for (const t of trattenute) {
+        t.attiva = false;
+        t.ferme.splice(0).forEach((f) => f.parte());
+      }
     },
     async fetch(url, { method = 'GET', body } = {}) {
       const rotta = `${method} ${url}`;
@@ -46,17 +81,37 @@ export function miniDiProva({ farmaci = [], orari = [], registro = [] } = {}) {
       const servita = ROTTE.find(([forma]) => forma.test(rotta));
       if (!servita) return { status: 404, text: async () => '{"detail":"Not Found"}' };
       const [forma, rispondi] = servita;
+      const trattenuta = trattenute.find((t) => t.attiva && t.rotta.test(rotta));
+      const ferma = () => new Promise((parte, cade) => {
+        trattenuta.ferme.push({ parte, cade: () => cade(new TypeError('Load failed')) });
+      });
+      if (trattenuta?.allAndata) await ferma();
       const valore = rispondi(forma.exec(rotta), corpo);
-      return { status: 200, text: guasto?.testo ?? (async () => JSON.stringify(valore)) };
+      const testo = JSON.stringify(valore);
+      if (trattenuta && !trattenuta.allAndata) await ferma();
+      return { status: valore.error ? 409 : 200, text: guasto?.testo ?? (async () => testo) };
+    },
+    /** The other phone of the person registers a dose, or undoes it. */
+    altrove(farmaco_id, verbo, corpo) {
+      registra(farmaco_id, verbo, corpo);
     },
   };
 
-  /** The row of the dose, as the verb leaves it. */
+  /**
+   * The row of the dose, as the verb leaves it. As the real one, the Mini says no to a dose
+   * it holds closed, and to the undo of one it does not.
+   */
   function registra(farmaco_id, verbo, corpo) {
     const stessa = (l) => l.farmaco_id === farmaco_id && l.data === corpo.data && l.dose_numero === corpo.dose_numero;
     const prima = mini.registro.find(stessa);
-    const stato = verbo === 'undo' ? 'prevista' : verbo;
-    const riga = { id: mini.registro.length + 1, ...prima, ...corpo, farmaco_id, stato };
+    const annullo = verbo === 'undo';
+    if (CHIUSI.includes(prima?.stato) !== annullo) {
+      return { error: { code: 'CONFLICT', severity: 'error', message: `Dose in stato '${prima?.stato}'` } };
+    }
+    const riga = {
+      id: mini.registro.length + 1, ...prima, ...corpo, farmaco_id, stato: annullo ? 'prevista' : verbo,
+      ...(annullo ? { ora_effettiva: null, delta_minuti: null } : {}),
+    };
     mini.registro = [...mini.registro.filter((l) => !stessa(l)), riga];
     return riga;
   }

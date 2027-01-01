@@ -132,7 +132,9 @@
  *           ApiRepository and LocalRepository keep arity 1 and ignore it.
  *           RETURN: the rows written to the LOCAL ledger, never the server
  *           response -- invariant with respect to the network, because
- *           offline no server response exists (s.6.265, Q-TER-3=A).
+ *           offline no server response exists (s.6.265, Q-TER-3=A). With a
+ *           Mini, the rows it accepted and no other (2027-01-01): without the
+ *           dose after, when it did not move it.
  *           SENTINEL_S2B_OP_EXPLICIT
  *
  * // --- Impostazioni (key/value) ---
