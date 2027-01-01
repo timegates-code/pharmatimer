@@ -29,7 +29,7 @@
 
 import { timeToMinutes, parseIsoDateTime, addDays } from './time.js';
 import { TOLLERANZA_MIN } from '../domain/constants.js';
-import { oltreTn } from '../domain/daRegistrare.js';
+import { soloDaRegistrare } from '../domain/daRegistrare.js';
 import { bloccaCard, offreRegistraConOra } from '../domain/esitoRegistrazione.js';
 
 /**
@@ -121,7 +121,8 @@ export function getCardState(entry, now) {
  *   3. an outcome "non registrata" or "rifiutata" of a presa: inside T + n
  *      'bloccata' with "Registra con l'ora" (decision 13); past T + n
  *      'da_registrare', with the three choices (decision 17);
- *   4. past T + n: 'da_registrare' (condition 5);
+ *   4. past T + n: 'da_registrare' (condition 5); at once for a dose taken away
+ *      from the schedule after its hour (`tolta`, 1f of 2026-12-31);
  *   5. another dose of the same farmaco is declared taken, and this one can
  *      only be registered: 'da_registrare' too, before T + n (decision 3 of
  *      2026-12-30, `perUnaPresa` from domain/postoDellaDose.js);
@@ -141,9 +142,9 @@ export function statoCard(entry, { now, adessoMs, esito = null, copia = false, p
   if (entry.stato === 'saltata') return 'saltata';
   if (entry.stato === 'sospesa') return 'sospesa';
   if (bloccaCard(esito)) {
-    return offreRegistraConOra(esito) && oltreTn(entry, adessoMs) ? 'da_registrare' : 'bloccata';
+    return offreRegistraConOra(esito) && soloDaRegistrare(entry, adessoMs) ? 'da_registrare' : 'bloccata';
   }
-  if (oltreTn(entry, adessoMs)) return 'da_registrare';
+  if (soloDaRegistrare(entry, adessoMs)) return 'da_registrare';
   if (perUnaPresa === true) return 'da_registrare';
   if (copia === true) return 'copia';
   return getCardState(entry, now);
@@ -276,6 +277,77 @@ export function formatDateLabelFrom(dateStr, refDateStr) {
   const wk = d.toLocaleDateString('it-IT', { weekday: 'long' });
   const dm = d.toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
   return `da ${wk} ${dm}`;
+}
+
+/**
+ * The day written out with its article, 'il 30 dicembre', "l'8 gennaio", or with
+ * `del`, 'del 30 dicembre', "dell'8 gennaio"; with the year when it is not the one of
+ * `oggiStr`.
+ */
+export function giornoEsteso(dateStr, oggiStr, { del = false } = {}) {
+  const giorno = new Date(dateStr + 'T12:00:00').toLocaleDateString('it-IT', {
+    day: 'numeric', month: 'long', ...(dateStr.slice(0, 4) === oggiStr.slice(0, 4) ? {} : { year: 'numeric' }),
+  });
+  const [il, delIl] = ['08', '11'].includes(dateStr.slice(8)) ? ["l'", "dell'"] : ['il ', 'del '];
+  return `${del ? delIl : il}${giorno}`;
+}
+
+/** 'di oggi', 'di ieri', 'di domani', or 'del 30 dicembre'. */
+export function delGiorno(dateStr, oggiStr) {
+  const tipo = tipoGiorno(dateStr, oggiStr);
+  return tipo === 'altro' ? giornoEsteso(dateStr, oggiStr, { del: true }) : `di ${tipo}`;
+}
+
+/** 'oggi', 'ieri', 'domani', or 'il 30 dicembre'. */
+export function ilGiorno(dateStr, oggiStr) {
+  const tipo = tipoGiorno(dateStr, oggiStr);
+  return tipo === 'altro' ? giornoEsteso(dateStr, oggiStr) : tipo;
+}
+
+/** A dose by its day and its hour, 'ieri alle 20:00' and 'di ieri alle 20:00'; an hour that does not read is left out. */
+export function quandoDose({ giorno, ora }, oggiStr) {
+  const alle = ora ? ` alle ${ora}` : '';
+  return { il: `${ilGiorno(giorno, oggiStr)}${alle}`, del: `${delGiorno(giorno, oggiStr)}${alle}` };
+}
+
+/** The facts of why "Salva" is off (domain/schedaFarmaco.js) with the day written out. */
+export function fattiMotivoSalva(motivo, oggiStr) {
+  return motivo.giorno
+    ? { ...motivo, il: giornoEsteso(motivo.giorno, oggiStr), del: giornoEsteso(motivo.giorno, oggiStr, { del: true }) }
+    : motivo;
+}
+
+/** The facts of a date that will not be in Oggi (state/selectors.js selectDateMancanti). */
+export function fattiDataMancante(d, oggiStr) {
+  return {
+    ...d,
+    delGiorno: delGiorno(d.giorno, oggiStr),
+    altra: d.altra && { ...d.altra, delGiorno: delGiorno(d.altra.giorno, oggiStr), stessoGiorno: d.altra.giorno === d.giorno },
+  };
+}
+
+/**
+ * The facts of a line of the sheet "Gli orari di oggi" (utils/testi.js
+ * testoRigaCambio), with the days as a person calls them.
+ * @param {import('../domain/cambioOrario.js').RigaDelCambio} r
+ * @param {string} oggiStr 'YYYY-MM-DD'
+ */
+export function fattiRigaCambio(r, oggiStr) {
+  const { dose, nuova } = r;
+  return {
+    tipo: r.tipo,
+    ora: dose?.ora ?? null,
+    oggi: dose?.giorno === oggiStr,
+    delGiorno: dose ? delGiorno(dose.giorno, oggiStr) : null,
+    stato: r.stato ?? null,
+    presaAlle: r.presaAlle ?? null,
+    nuovaOra: nuova?.ora ?? null,
+    nuovoGiorno: dose && nuova && nuova.giorno !== dose.giorno ? ilGiorno(nuova.giorno, oggiStr) : null,
+    manca: r.manca,
+    perche: r.perche ?? null,
+    vicinaOra: r.vicina ?? null,
+    dal: r.dal ? formatDateLabelFrom(r.dal, oggiStr) : null,
+  };
 }
 
 // ============================================================

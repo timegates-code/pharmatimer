@@ -220,3 +220,16 @@ describe('AvvisoConflittoGate montato in App (Q-ORDITO-1=A)', () => {
     );
   });
 });
+
+describe('il foglio «Gli orari di oggi» montato in App (decisione 7 del 31/12/2026)', () => {
+  it('dopo un cambio si vede da qualunque schermata', () => {
+    // SENTINEL_FO_PIN_FOGLIO_MONTATO
+    const righe = [{
+      tipo: 'tolta', dose: { giorno: '2027-01-13', ora: '08:00' }, nuova: null, manca: false, dal: null,
+    }];
+    montaApp(buildTestState({ avvisoOrari: [{ farmacoId: 1, nome: 'Medrol 16mg', giorno: '2027-01-13', righe }] }));
+    expect(screen.getByRole('dialog', { name: 'Gli orari di oggi' }).textContent).toContain(
+      'Quella di oggi delle 08:00 non è registrata: è in «Da registrare».',
+    );
+  });
+});

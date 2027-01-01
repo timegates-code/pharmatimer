@@ -59,6 +59,8 @@ describe('reducer — stato iniziale', () => {
       // Decision 3 of 2026-12-31: the saves of a farmaco whose outcome is not
       // known. The RED of this pin was SEEN before this line: one field more.
       salvataggiIncerti: [],
+      // Decision 7 of 2026-12-31: what of today does not follow the new hours.
+      avvisoOrari: null,
       // Decision 8 of 2026-12-30: the list of the prese is gone, a presa is
       // undone from its own card and never as "the last one".
       error: null,
@@ -250,6 +252,13 @@ describe('reducer — APPLY_CAMBIO_PROFILO', () => {
     expect(next.lastBuiltForDay).toBe('2026-04-18');
     expect(next.prompt).toBeNull();
   });
+
+  it('SET_AVVISO_ORARI: quello che oggi non segue gli orari nuovi, finche non si tocca «Ho capito»', () => {
+    const avviso = [{ farmacoId: 1, nome: 'Medrol 16mg', giorno: '2026-04-18', righe: [] }];
+    const aperto = reducer(initialState, { type: 'SET_AVVISO_ORARI', payload: avviso });
+    expect(aperto.avvisoOrari).toBe(avviso);
+    expect(reducer(aperto, { type: 'SET_AVVISO_ORARI', payload: null }).avvisoOrari).toBeNull();
+  });
 });
 
 describe('reducer — config edits', () => {
@@ -410,10 +419,10 @@ describe('cleanup §6.77 — legacy nomeUtente mirror rimosso', () => {
 });
 
 // ============================================================
-// SET_PROFILI / SET_PROFILO_ATTIVO (Sessione 8b CP3 / AMB-8b.C)
+// SET_PROFILI (Sessione 8b CP3 / AMB-8b.C)
 // ============================================================
 
-describe('reducer — SET_PROFILI / SET_PROFILO_ATTIVO', () => {
+describe('reducer — SET_PROFILI', () => {
   it('SET_PROFILI sostituisce state.profili con il payload', () => {
     const before = { ...initialState, profili: [makeProfilo({ id: 1 })] };
     const next = [
@@ -423,16 +432,6 @@ describe('reducer — SET_PROFILI / SET_PROFILO_ATTIVO', () => {
     const after = reducer(before, { type: 'SET_PROFILI', payload: next });
     expect(after.profili).toBe(next);
     expect(after.profili).toHaveLength(2);
-  });
-
-  it('SET_PROFILO_ATTIVO sostituisce state.profiloAttivo con il payload (oggetto o null)', () => {
-    const p = makeProfilo({ id: 1, ora_colazione: '08:00' });
-    const before = { ...initialState, profiloAttivo: null };
-    const after1 = reducer(before, { type: 'SET_PROFILO_ATTIVO', payload: p });
-    expect(after1.profiloAttivo).toBe(p);
-
-    const after2 = reducer(after1, { type: 'SET_PROFILO_ATTIVO', payload: null });
-    expect(after2.profiloAttivo).toBeNull();
   });
 });
 

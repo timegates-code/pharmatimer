@@ -276,7 +276,9 @@ export function UndoModal({
                 border: `1px solid ${t.redTx}`,
               }}
             >
-              <IconUndo color={t.redTx} />
+              {/* SENTINEL_FO_ICONA_INTERA -- beside a long text a flexible icon shrinks to a
+                  dot (decision 9 of 2026-12-31). */}
+              <span className="flex flex-shrink-0"><IconUndo color={t.redTx} /></span>
               <span>
                 <span className="block" style={{ fontSize: 18, lineHeight: 1.3 }}>{FOGLIO_TOGLI}</span>
                 <span className="block font-normal" style={{ fontSize: 16, lineHeight: 1.35 }}>

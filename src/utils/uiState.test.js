@@ -11,7 +11,7 @@ import {
   groupEntriesByDayAndMomento,
 } from './uiState.js';
 import { getCardState as getCardStateP3, groupEntriesByDayAndMomento as groupP3, effHHMM as effHHMMP3 } from './uiState.js';
-import { statoCard, tipoGiorno } from './uiState.js';
+import { delGiorno, giornoEsteso, ilGiorno, quandoDose, statoCard, tipoGiorno } from './uiState.js';
 
 // ============================================================
 // S2b -- the one classification of a card (statoCard).
@@ -37,6 +37,13 @@ describe('statoCard -- condizione 5, esiti e copia', () => {
   it('oltre T + n una dose non registrata e da registrare; prima no', () => {
     expect(statoCard(voce(), ctx('08:59'))).toBe('in_ritardo');
     expect(statoCard(voce(), ctx('09:00'))).toBe('da_registrare');
+  });
+
+  it('una dose tolta dagli orari e da registrare subito; se la sua presa e da verificare resta bloccata', () => {
+    expect(statoCard(voce({ tolta: true }), ctx('08:30'))).toBe('da_registrare');
+    expect(statoCard(voce({ tolta: true, stato: 'presa' }), ctx('08:30'))).toBe('presa');
+    expect(statoCard(voce({ tolta: true }), ctx('08:30', { esito: esitoPresa('da_verificare') }))).toBe('bloccata');
+    expect(statoCard(voce({ tolta: true }), ctx('08:30', { esito: esitoPresa('non_registrata') }))).toBe('da_registrare');
   });
 
   it('un esito in corso o da verificare viene prima di da registrare: nessuna scelta', () => {
@@ -108,6 +115,25 @@ function mkEntry(over = {}) {
     ...over,
   };
 }
+
+describe('i giorni come li dice una persona', () => {
+  const OGGI = '2027-01-13';
+
+  it('ieri, oggi e domani per nome; gli altri col loro articolo, e con l anno se e un altro', () => {
+    expect(['2027-01-12', OGGI, '2027-01-14', '2027-01-08', '2026-12-30'].map((g) => ilGiorno(g, OGGI))).toEqual([
+      'ieri', 'oggi', 'domani', "l'8 gennaio", 'il 30 dicembre 2026',
+    ]);
+    expect(['2027-01-12', '2027-01-11', '2027-01-20'].map((g) => delGiorno(g, OGGI))).toEqual([
+      'di ieri', "dell'11 gennaio", 'del 20 gennaio',
+    ]);
+    expect(giornoEsteso(OGGI, OGGI)).toBe('il 13 gennaio');
+  });
+
+  it('una dose con un ora che non si legge si dice col solo giorno', () => {
+    expect(quandoDose({ giorno: '2027-01-12', ora: '20:00' }, OGGI)).toEqual({ il: 'ieri alle 20:00', del: 'di ieri alle 20:00' });
+    expect(quandoDose({ giorno: '2027-01-08', ora: null }, OGGI)).toEqual({ il: "l'8 gennaio", del: "dell'8 gennaio" });
+  });
+});
 
 describe('getCardState', () => {
   // now = 2026-04-19 10:00

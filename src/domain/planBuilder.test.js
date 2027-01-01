@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { buildMultiDayPlan, computeOraPrevista } from './planBuilder.js';
+import { firmaOrari } from './firmaOrari.js';
 
 // ---- Fixtures ------------------------------------------------------------
 
@@ -211,46 +212,93 @@ describe('buildMultiDayPlan — merge con log_assunzioni', () => {
     expect(plan[0].ora_effettiva).toBe(null);
     expect(plan[0].delta_minuti).toBe(null);
   });
+});
 
-  it('dovrebbe ignorare silenziosamente log orfani (farmaco disattivo in quella data)', () => {
-    // Farmaco 1 attivo solo dal 2026-04-17. Il log punta al 2026-04-16 (prima del range).
-    const farmaco = makeFarmaco({
-      id: 1,
-      data_inizio: '2026-04-17',
-      data_fine: null,
-    });
-    const orari = [makeOrario(1, 1, 0, 'colazione')];
-    const logAssunzioni = [
-      {
-        farmaco_id: 1,
-        data: '2026-04-16',
-        dose_numero: 1,
-        ora_prevista: '07:30',
-        ora_effettiva: '2026-04-16T07:05:00',
-        delta_minuti: 5,
-        ora_ricalcolata: null,
-        gap_minuti: 0,
-        recupero_minuti: 0,
-        stato: 'presa',
-        note: null,
-      },
-    ];
-    const ctx = {
-      profilo: profiloStandard,
-      farmaci: [farmaco],
-      orari,
-      logAssunzioni,
-      startDate: '2026-04-16',
-      numDays: 3,
-    };
-    const plan = buildMultiDayPlan(ctx);
-    // Only 2026-04-17 and 2026-04-18 (farmaco active from 17).
-    const dates = plan.map((e) => e.dateStr);
-    expect(dates).toEqual(['2026-04-17', '2026-04-18']);
-    // No phantom entry on 2026-04-16.
-    expect(plan.find((e) => e.dateStr === '2026-04-16')).toBeUndefined();
-    // Both surviving entries are 'prevista'.
-    expect(plan.every((e) => e.stato === 'prevista')).toBe(true);
+// ---- Le dosi registrate restano dove sono (decisione 1a del 31/12/2026) ----
+
+describe('una dose registrata resta alla sua ora, qualunque cosa dicano adesso gli orari', () => {
+  const G = '2026-04-16';
+  const FISSO = { ...makeOrario(1, 1, 480, 'assoluto'), descrizione_momento: 'colazione' }; // 08:00
+  const riga = (extra = {}) => ({
+    farmaco_id: 1, data: G, dose_numero: 1, ora_prevista: '08:00:00', ora_effettiva: `${G}T08:05:00`, delta_minuti: 5,
+    ora_ricalcolata: null, gap_minuti: 0, recupero_minuti: 0, stato: 'presa', note: null, ...extra,
+  });
+  const piano = ({ farmaco = {}, orari = [FISSO], log = [riga()], ...ctx } = {}) => buildMultiDayPlan({
+    profilo: profiloStandard, farmaci: [makeFarmaco({ id: 1, ...farmaco })], orari, logAssunzioni: log, startDate: G, numDays: 2, ...ctx,
+  });
+  const ore = (plan) => plan.map((e) => `${e.dateStr.slice(8)} ${e.ora_prevista} ${e.orario.dose_numero} ${e.stato}${e.tolta ? ' tolta' : ''}`);
+
+  it.each(['presa', 'saltata', 'sospesa'])('%s: l ora e quella del registro, non quella nuova degli orari', (stato) => {
+    // SENTINEL_FO_PIN_ORA_DAL_REGISTRO
+    const plan = piano({ orari: [makeOrario(1, 1, 840, 'assoluto')], log: [riga({ stato })] });
+    expect(ore(plan)).toEqual([`16 08:00 1 ${stato}`, '17 14:00 1 prevista']);
+  });
+
+  it('una dose aperta segue gli orari, anche se il registro ne porta la vecchia ora', () => {
+    const plan = piano({ orari: [makeOrario(1, 1, 840, 'assoluto')], log: [riga({ stato: 'prevista', ora_effettiva: null })] });
+    expect(ore(plan)).toEqual(['16 14:00 1 prevista', '17 14:00 1 prevista']);
+  });
+
+  it('se negli orari non c e piu, c e lo stesso', () => {
+    // SENTINEL_FO_PIN_REGISTRATE_SENZA_ORARIO
+    const plan = piano({ orari: [makeOrario(1, 1, 1200, 'assoluto')], log: [riga({ dose_numero: 2 })] });
+    expect(ore(plan)).toEqual(['16 08:00 2 presa tolta', '16 20:00 1 prevista', '17 20:00 1 prevista']);
+  });
+
+  it('se e di prima della nuova data d inizio, c e lo stesso', () => {
+    expect(ore(piano({ farmaco: { data_inizio: '2026-04-17' } }))).toEqual(['16 08:00 1 presa tolta', '17 08:00 1 prevista']);
+  });
+
+  it('dopo la data di fine no: chi l ha messa lo ha confermato', () => {
+    expect(ore(piano({ farmaco: { data_fine: '2026-04-15' } }))).toEqual([]);
+  });
+
+  it('fuori dai giorni del piano, o aperta, no', () => {
+    const fuori = [riga({ dose_numero: 2, data: '2026-04-15' }), riga({ dose_numero: 3, data: '2026-04-18' })];
+    const aperte = [riga({ dose_numero: 4, stato: 'ricalcolata' }), riga({ dose_numero: 5, stato: 'prevista' })];
+    expect(ore(piano({ log: [...fuori, ...aperte] }))).toEqual(['16 08:00 1 prevista', '17 08:00 1 prevista']);
+  });
+});
+
+// ---- Le ore che un cambio tiene (decisione 1 del 31/12/2026) ----
+
+describe('le ore tenute da un cambio', () => {
+  const G = '2026-04-16';
+  const farmaco = makeFarmaco({ id: 1 });
+  const orari = [makeOrario(1, 1, 840, 'assoluto')]; // 14:00
+  const programma = { farmaco, orari, profilo: profiloStandard };
+  const tenuta = { numero: 1, ora: '08:00', momento: 'colazione', data: null };
+  const piano = (voci, log = []) => buildMultiDayPlan({
+    profilo: profiloStandard, farmaci: [farmaco], orari, logAssunzioni: log, startDate: G, numDays: 2, oreTenute: { 1: voci },
+  });
+  const ore = (plan) => plan.map((e) => `${e.dateStr.slice(8)} ${e.ora_prevista} ${e.orario.dose_numero}${e.tolta ? ' tolta' : ''}`);
+
+  it('nei giorni che tiene valgono quelle, negli altri gli orari', () => {
+    // SENTINEL_FO_PIN_GIORNI_TENUTI
+    const plan = piano([{ firma: firmaOrari(programma), giorni: { [G]: { dosi: [tenuta], usati: [1] } } }]);
+    expect(ore(plan)).toEqual(['16 08:00 1', '17 14:00 1']);
+    expect(plan[0].orario.descrizione_momento).toBe('colazione');
+  });
+
+  it('un giorno tenuto senza dosi e un giorno senza dosi', () => {
+    const plan = piano([{ firma: firmaOrari(programma), giorni: { [G]: { dosi: [], usati: [1] } } }]);
+    expect(ore(plan)).toEqual(['17 14:00 1']);
+  });
+
+  it('con la firma di altri orari non valgono', () => {
+    const altri = firmaOrari({ ...programma, orari: [makeOrario(1, 1, 960, 'assoluto')] });
+    expect(ore(piano([{ firma: altri, giorni: { [G]: { dosi: [tenuta], usati: [1] } } }]))).toEqual(['16 14:00 1', '17 14:00 1']);
+  });
+
+  it('una dose tenuta porta il suo registro, e una tolta lo dice', () => {
+    const log = [{
+      farmaco_id: 1, data: G, dose_numero: 1, ora_prevista: '08:00:00', ora_effettiva: null, delta_minuti: null,
+      ora_ricalcolata: `${G}T10:00:00`, gap_minuti: 120, recupero_minuti: 0, stato: 'ricalcolata', note: null,
+    }];
+    const giorni = { [G]: { dosi: [tenuta, { ...tenuta, numero: 2, ora: '09:00', tolta: true }], usati: [1, 2] } };
+    const plan = piano([{ firma: firmaOrari(programma), giorni }], log);
+    expect(ore(plan)).toEqual(['16 08:00 1', '16 09:00 2 tolta', '17 14:00 1']);
+    expect(plan[0]).toMatchObject({ stato: 'ricalcolata', ora_ricalcolata: `${G}T10:00:00` });
   });
 });
 
@@ -531,8 +579,9 @@ describe('P3 -- contenimento per singola dose (ORARIO_NON_RISOLVIBILE)', () => {
     expect(plan).toHaveLength(1);
     expect(plan[0].stato).toBe('presa');
     expect(plan[0].ora_effettiva).toBe('2026-07-15T20:05:00');
-    expect(plan[0].ora_prevista).toBeNull();
-    expect(plan[0].orario_non_risolvibile).toBe(true);
+    // 1a del 31/12/2026: l'ora di una dose registrata e nel registro.
+    expect(plan[0].ora_prevista).toBe('20:00');
+    expect(plan[0].orario_non_risolvibile).toBeUndefined();
   });
 
   it('ramo esteso: un farmaco ogni 48h con ancora mancante resta nel piano, senza orario', () => {

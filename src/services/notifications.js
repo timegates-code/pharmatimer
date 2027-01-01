@@ -231,6 +231,9 @@ export function rescheduleAllNotifications(state, services) {
     // would invite a second one (M1). The Mini reminds by itself, as the
     // design of 2026-11-12 wants.
     if (presaAperta(state.esiti?.[entry.key])) continue;
+    // SENTINEL_FO_TOLTA_SENZA_TIMER -- as the published calendar: a dose taken away
+    // from the schedule can only be registered (1f of 2026-12-31).
+    if (entry.tolta === true) continue;
     // §6.138 (Sessione 9-B parte 4/4 hotfix): entry shape canonico
     // espone farmaco_id sotto entry.orario, non flat su entry.
     const farmaco = selectFarmacoById(state, entry.orario?.farmaco_id);

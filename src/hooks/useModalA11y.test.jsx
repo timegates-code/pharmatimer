@@ -110,4 +110,32 @@ describe('useModalA11y', () => {
       expect(document.activeElement).toBe(document.body);
     });
   });
+
+  it('quando il tasto col fuoco sparisce, la finestra si riprende il fuoco e chiede di non scorrere', async () => {
+    // SENTINEL_FO_PIN_SENZA_SCORRERE -- correzione 2 dell'1/1/2027. Qui lo scorrimento non c'e:
+    // si guarda che cosa la finestra chiede.
+    function Passi() {
+      const [passo, setPasso] = useState(1);
+      const { containerRef, modalProps } = useModalA11y({ isOpen: true, onClose: vi.fn(), labelId: 'passi' });
+      return (
+        <div ref={containerRef} {...modalProps}>
+          <h2 id="passi">Passo {passo}</h2>
+          <button>Chiudi</button>
+          {passo === 1 && <button onClick={() => setPasso(2)}>Avanti</button>}
+        </div>
+      );
+    }
+
+    render(<Passi />);
+    const chiudi = screen.getByRole('button', { name: 'Chiudi' });
+    await waitFor(() => expect(chiudi).toHaveFocus());
+
+    const avanti = screen.getByRole('button', { name: 'Avanti' });
+    avanti.focus();
+    const ripreso = vi.spyOn(chiudi, 'focus');
+    fireEvent.click(avanti);
+
+    await waitFor(() => expect(chiudi).toHaveFocus());
+    expect(ripreso.mock.calls).toEqual([[{ preventScroll: true }]]);
+  });
 });

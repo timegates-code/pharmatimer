@@ -64,6 +64,11 @@ export function useModalA11y({
       // The trap stays active until the parent unmounts the modal after onClose.
       allowOutsideClick: true,
       returnFocusOnDeactivate: false, // we manage restore ourselves
+      // SENTINEL_FO_SENZA_SCORRERE -- when the button just tapped goes away (each step of
+      // GuidaDate) the trap takes the focus back to the first one, "Chiudi", and the browser
+      // scrolled up to it: the guide was lost at every step (Roberto, 2027-01-01). With a
+      // real keyboard, Tab from the last button to the first does not scroll either: accepted.
+      preventScroll: true,
       tabbableOptions: { displayCheck: 'none' },
       onDeactivate: () => {
         const { onClose: cb, triggerRef: tRef, fallbackEntryKey: key } = latestRef.current;

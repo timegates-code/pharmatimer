@@ -6,6 +6,7 @@ import {
   selectPromptEntry,
   selectEntriesForDay,
   selectEntriesForEffectiveDay,
+  selectPostiNelGiorno,
 } from './selectors.js';
 
 // Minimal state factory — selectCountersForDay reads only `plan` and
@@ -35,6 +36,32 @@ function mkEntry(over = {}) {
 // minutes = 600. Passed to resolveNow(state, REF) as referenceDate; since
 // state.simulatedNow is null, the reference is used verbatim.
 const REF = new Date('2026-04-19T10:00:00');
+
+describe('selectPostiNelGiorno (scelta 5 A del 31/12/2026)', () => {
+  const dose = (key, numero, ora, extra = {}) => mkEntry({ key, orario: { dose_numero: numero }, ora_prevista: ora, ...extra });
+
+  it('il posto di ogni dose nel suo giorno, per ora e per farmaco', () => {
+    // SENTINEL_FO_PIN_SELETTORE_POSTI -- dopo un cambio la 14:00 e la 3, e viene seconda.
+    const posti = selectPostiNelGiorno(mkState([
+      dose('a', 1, '08:00'), dose('b', 3, '14:00'), dose('c', 2, '20:00'),
+      dose('altro', 1, '09:00', { farmaco: { id: 2 } }),
+      dose('domani', 1, '08:00', { dateStr: '2026-04-20' }),
+    ]));
+    expect(Object.fromEntries(posti)).toEqual({
+      a: { numero: 1, quante: 3 }, b: { numero: 2, quante: 3 }, c: { numero: 3, quante: 3 },
+      altro: { numero: 1, quante: 1 }, domani: { numero: 1, quante: 1 },
+    });
+  });
+
+  it('una dose spostata oltre mezzanotte conta nel giorno in cui si vede; una senza ora viene ultima', () => {
+    const posti = selectPostiNelGiorno(mkState([
+      dose('spostata', 3, '23:00', { stato: 'ricalcolata', ora_ricalcolata: '2026-04-20T01:00' }),
+      dose('senza', 1, null, { dateStr: '2026-04-20', orario_non_risolvibile: true }),
+      dose('domani', 2, '08:00', { dateStr: '2026-04-20' }),
+    ]));
+    expect(['spostata', 'domani', 'senza'].map((k) => posti.get(k).numero)).toEqual([1, 2, 3]);
+  });
+});
 
 describe('selectCountersForDay', () => {
   it('returns all zeros / null for an empty plan on the target day', () => {

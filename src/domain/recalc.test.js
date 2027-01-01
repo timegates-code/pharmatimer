@@ -7,7 +7,6 @@ import {
   applyAssunzione,
   applyRecupero,
   applyAnnullaAssunzione,
-  ricalcolaPianoDaProfilo,
   applyRipristino,
 } from './recalc.js';
 import { DomainError } from './errors.js';
@@ -823,97 +822,49 @@ describe('applyAnnullaAssunzione guard DOWNSTREAM_USER_EDITS', () => {
 });
 
 // ============================================================
-// ricalcolaPianoDaProfilo — fixtures + tests (AMB-3)
+// La dose dopo, a orari fissi e con le date: per ora, non per numero (F1 4.3 del
+// 31/12/2026). Dopo un cambio di orari i numeri non seguono piu l'ora.
 // ============================================================
 
-const profiloNottambulo = {
-  id: 2,
-  nome_profilo: 'Nottambulo',
-  ora_sveglia: '10:00',
-  ora_colazione: '10:30',
-  ora_pranzo: '14:30',
-  ora_cena: '21:30',
-  ora_sonno: '02:00',
-  attivo: 0,
-};
+describe('la dose dopo si cerca per ora', () => {
+  const G = '2026-04-16';
+  const POI = '2026-04-17';
+  const presa = (hhmm, giorno = G) => ({ stato: 'presa', ora_effettiva: `${giorno}T${hhmm}:00`, delta_minuti: 0 });
+  const piano = (tipo, ...dosi) => {
+    const f = makeFarmaco({ tipo_frequenza: tipo });
+    return dosi.map(([giorno, hhmm, numero, extra]) => makeEntry(
+      f, { ...makeOrario(1, numero), ...(tipo === 'fisso_date' ? { data_specifica: giorno } : {}) }, giorno, hhmm, extra
+    ));
+  };
 
-describe('ricalcolaPianoDaProfilo — ricalcolo ora_prevista base', () => {
-  it('dovrebbe ricalcolare ora_prevista da Standard a Nottambulo per entry prevista', () => {
-    const farmaco = makeFarmaco({ id: 1 });
-    const orario = makeOrario(1, 1, 0, 'colazione'); // offset 0, anchor colazione
-    const entry = makeEntry(farmaco, orario, '2026-04-16', '07:30');
-    const plan = [entry];
-    const newPlan = ricalcolaPianoDaProfilo(plan, profiloNottambulo);
-    expect(newPlan[0].ora_prevista).toBe('10:30');
-    expect(newPlan[0].stato).toBe('prevista');
+  it('una presa si annulla anche se la dose col numero dopo, che viene prima, e gia presa', () => {
+    // SENTINEL_FO_PIN_DOSE_DOPO_PER_ORA -- il caso 16 al ritorno: la 02:00 e la 4.
+    const plan = piano('fisso', [G, '02:00', 4, presa('02:00')], [G, '20:30', 3, presa('20:30')], [G, '23:30', 5]);
+    const { plan: dopo } = applyAnnullaAssunzione(plan, `${G}-1-3`);
+    expect(dopo.find((e) => e.key === `${G}-1-3`).stato).toBe('prevista');
   });
-});
 
-describe('ricalcolaPianoDaProfilo — invariante delta storico (AMB-3 #1)', () => {
-  it('dovrebbe aggiornare ora_prevista ma lasciare ora_effettiva e delta invariati su entry presa', () => {
-    const farmaco = makeFarmaco({ id: 1 });
-    const orario = makeOrario(1, 1, 0, 'colazione'); // colazione offset 0 → 07:30 std, 10:30 nottambulo
-    const entry = makeEntry(farmaco, orario, '2026-04-16', '07:30', {
-      stato: 'presa',
-      ora_effettiva: '2026-04-16T07:35:00',
-      delta_minuti: 5,
-    });
-    const plan = [entry];
-    const newPlan = ricalcolaPianoDaProfilo(plan, profiloNottambulo);
-    const updated = newPlan[0];
-    expect(updated.ora_prevista).toBe('10:30');
-    expect(updated.ora_effettiva).toBe('2026-04-16T07:35:00');
-    expect(updated.delta_minuti).toBe(5);
-    expect(updated.stato).toBe('presa');
+  it('se quella dopo per ora e gia presa l annullo resta rifiutato, qualunque numero abbia', () => {
+    const plan = piano('fisso', [G, '08:00', 2, presa('08:00')], [G, '14:00', 7, presa('14:00')]);
+    expect(() => applyAnnullaAssunzione(plan, `${G}-1-2`)).toThrow(DomainError);
   });
-});
 
-describe('ricalcolaPianoDaProfilo — invariante reset su ricalcolata (AMB-3 #2)', () => {
-  it('dovrebbe resettare una entry ricalcolata a prevista azzerando tutti i campi di ricalcolo', () => {
-    const farmaco = makeFarmaco({
-      id: 1,
-      tipo_frequenza: 'intervallo',
-      intervallo_ore: 8,
-      intervallo_minimo_ore: 4,
-      dosi_giornaliere: 2,
-    });
-    const orario = makeOrario(1, 2, 0, 'cena'); // cena → 20:30 std, 21:30 nottambulo
-    const entry = makeEntry(farmaco, orario, '2026-04-16', '20:30', {
-      stato: 'ricalcolata',
-      ora_ricalcolata: '2026-04-16T18:00',
-      ora_ricalcolata_originale: '2026-04-16T18:00',
-      gap_minuti: 120,
-      gap_originale: 120,
-      recupero_minuti: 60,
-      dose_prec_saltata: true,
-    });
-    const plan = [entry];
-    const newPlan = ricalcolaPianoDaProfilo(plan, profiloNottambulo);
-    const updated = newPlan[0];
-    expect(updated.stato).toBe('prevista');
-    expect(updated.ora_prevista).toBe('21:30');
-    expect(updated.ora_ricalcolata).toBeNull();
-    expect(updated.ora_ricalcolata_originale).toBeNull();
-    expect(updated.gap_minuti).toBe(0);
-    expect(updated.gap_originale).toBe(0);
-    expect(updated.recupero_minuti).toBe(0);
-    expect(updated.dose_prec_saltata).toBe(false);
+  it('dopo l ultima del giorno viene la prima di domani, anche se non e la 1', () => {
+    const plan = piano('fisso', [G, '20:00', 1], [POI, '02:00', 2], [POI, '21:00', 1]);
+    const { plan: dopo } = applySalto(plan, `${G}-1-1`);
+    expect(dopo.map((e) => e.dose_prec_saltata)).toEqual([false, true, false]);
   });
-});
 
-describe('ricalcolaPianoDaProfilo — non muta il plan originale', () => {
-  it('dovrebbe lasciare invariato il plan in ingresso', () => {
-    const farmaco = makeFarmaco({ id: 1 });
-    const orario = makeOrario(1, 1, 0, 'colazione');
-    const entry = makeEntry(farmaco, orario, '2026-04-16', '07:30', {
-      stato: 'presa',
-      ora_effettiva: '2026-04-16T07:35:00',
-      delta_minuti: 5,
-    });
-    const plan = [entry];
-    const snapshot = structuredClone(plan);
-    ricalcolaPianoDaProfilo(plan, profiloNottambulo);
-    expect(plan).toEqual(snapshot);
+  it('con le date specifiche solo nello stesso giorno', () => {
+    const plan = piano('fisso_date', [G, '20:00', 1], [POI, '02:00', 1]);
+    const { plan: dopo } = applySalto(plan, `${G}-1-1`);
+    expect(dopo.map((e) => e.dose_prec_saltata)).toEqual([false, false]);
+  });
+
+  it('a intervallo resta per numero, come sul Mini, fino alla quarta sessione', () => {
+    const plan = piano('intervallo', [G, '00:00', 3], [G, '08:00', 1], [G, '16:00', 2]);
+    const { plan: dopo } = applySalto(plan, `${G}-1-2`);
+    expect(dopo.map((e) => e.dose_prec_saltata)).toEqual([true, false, false]);
   });
 });
 

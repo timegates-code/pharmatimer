@@ -445,6 +445,14 @@ Dominio puro, `src/domain/`: `planBuilder` (piano multi-giorno), `recalc`
 `orarioResolver` (offset dagli ancoraggi del profilo), `outboxSplitter`
 (`OUTBOX_OPS` e `PARK_REASONS`, append-only per sezione 7). Zero I/O.
 
+Un cambio di orari o di profilo passa da `cambioOrario` (2026-12-31): quali dosi
+vanno alla nuova ora, quali restano alla vecchia, quali spariscono. I giorni che
+non seguono ancora gli orari li ricorda `src/data/repository/oreTenuteStore.js`,
+in `localStorage`, con la firma degli orari a cui valgono (`firmaOrari`); si
+scrivono prima dell'invio, e il piano li legge in una sede sola, `costruisciPiano`
+di `src/state/actions.js`. `schedaFarmaco` dice che cosa manca alla scheda del
+farmaco per salvarla.
+
 Stato, `src/state/`: reducer puro piu thunk. `actions.js` orchestra lo I/O
 sul repo e le transizioni via dispatch, mentre il dominio resta puro.
 `AppContext.jsx` possiede il reducer e un solo `setInterval(TICK_INTERVAL_MS)`

@@ -10,30 +10,25 @@
 //   (2) addProfilo repo error: SET_ERROR kind:'repo' dispatched,
 //       no SET_PROFILI, return {ok:false}.
 //   (3) updateProfilo on active profile: AMB-8b.E guard strips
-//       `attivo` from patch; SET_PROFILI + SET_PROFILO_ATTIVO
-//       dispatched; rebuildPlan invoked (§6.64).
+//       `attivo` from patch; the profile and its plan change together,
+//       with APPLY_CAMBIO_PROFILO (decision 1 of 2026-12-31).
 //
 // CP6 Sessione 8d-A-continue addition:
 //   (7) updateProfilo coherence (§6.95 preventive retrofit / §6.102):
-//       on active profilo, buildMultiDayPlan receives the FRESH
-//       profilo (merged with patch) rather than the stale stateRef
-//       snapshot that `rebuildPlan()` would have read.
+//       on active profilo, the plan is built with the FRESH profilo
+//       (merged with patch) rather than the stale stateRef snapshot.
+//
+// Which doses move, and which stay, is in actions.cambio.test.js.
 //
 // Pattern: vi.fn repo + createActions closure + dispatched[] capture,
 // mirroring actions.init.test.js / actions.annullaAssunzione.test.js.
 
-import { describe, it, expect, vi } from 'vitest';
-
-// §6.102 / CP6: mock planBuilder to expose an observable spy on
-// buildMultiDayPlan. Default return [] is safe for existing tests
-// (1)-(6) which never assert on plan content — they only check
-// dispatch types, repo calls, and state transitions.
-vi.mock('../domain/planBuilder.js', () => ({
-  buildMultiDayPlan: vi.fn(() => []),
-}));
-
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createActions } from './actions.js';
-import { buildMultiDayPlan } from '../domain/planBuilder.js';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const P_ATTIVO = {
   id: 1, nome_profilo: 'Standard',
@@ -116,7 +111,7 @@ describe('actions.addProfilo', () => {
 });
 
 describe('actions.updateProfilo', () => {
-  it('(3) su profilo attivo: filtra attivo dal patch, dispatcha SET_PROFILI + SET_PROFILO_ATTIVO, triggera rebuildPlan', async () => {
+  it('(3) su profilo attivo: filtra attivo dal patch, e profilo e piano cambiano insieme, senza richieste', async () => {
     const { dispatched, dispatch, getState, repo } = makeDeps();
     const actions = createActions({ dispatch, getState, repo });
 
@@ -135,21 +130,12 @@ describe('actions.updateProfilo', () => {
     expect(safePatch).toEqual({ ora_colazione: '08:00' });
     expect('attivo' in safePatch).toBe(false);
 
-    // SET_PROFILI dispatched con profilo patchato.
-    const setProfili = dispatched.find((a) => a.type === 'SET_PROFILI');
-    expect(setProfili.payload[0]).toMatchObject({
-      id: 1, ora_colazione: '08:00', attivo: 1,
-    });
-
-    // SET_PROFILO_ATTIVO dispatched (mirror sync).
-    const setAttivo = dispatched.find((a) => a.type === 'SET_PROFILO_ATTIVO');
-    expect(setAttivo).toBeDefined();
-    expect(setAttivo.payload).toMatchObject({
-      id: 1, ora_colazione: '08:00', attivo: 1,
-    });
-
-    // rebuildPlan triggered → repo.getLogByRange invoked (§6.64).
-    expect(repo.getLogByRange).toHaveBeenCalledTimes(1);
+    const { payload } = dispatched.find((a) => a.type === 'APPLY_CAMBIO_PROFILO');
+    const atteso = { id: 1, ora_colazione: '08:00', attivo: 1 };
+    expect(payload.profiloAttivo).toMatchObject(atteso);
+    expect(payload.profili).toMatchObject([atteso]);
+    // The profile lives on the phone: the plan does not wait for the Mini.
+    expect(repo.getLogByRange).not.toHaveBeenCalled();
   });
 });
 
@@ -261,42 +247,35 @@ describe('actions.attivaProfilo', () => {
 // ============================================================
 
 describe('actions.updateProfilo — rebuildPlan coherence (§6.95 / §6.102)', () => {
-  it('(7) su profilo attivo: buildMultiDayPlan riceve profilo fresco (patched), non stateRef stale', async () => {
-    // Clear the shared spy between suites so previous tests'
-    // invocations don't pollute the assertion below.
-    buildMultiDayPlan.mockClear();
-
+  it('(7) su profilo attivo: il piano nasce dal profilo fresco (patched), non dallo stateRef di prima', async () => {
     // getState() returns a stable reference to `state` that is never
     // mutated by dispatch — this simulates the real-world stateRef
     // lag (AppContext updates stateRef in a useEffect one tick AFTER
-    // dispatch). Pre-§6.102, `await rebuildPlan()` would read
-    // `state.profiloAttivo` with the OLD ora_colazione '07:30'.
-    // Post-fix, `rebuildPlanFromFresh({ profilo: nuovo })` receives
-    // the patched profilo directly.
-    const { dispatched, dispatch, getState, repo } = makeDeps();
+    // dispatch).
+    const scritto = new Map();
+    vi.stubGlobal('localStorage', {
+      getItem: (k) => scritto.get(k) ?? null,
+      setItem: (k, v) => scritto.set(k, v),
+      removeItem: (k) => scritto.delete(k),
+    });
+    const { dispatched, dispatch, getState, repo } = makeDeps({
+      stateOverrides: {
+        farmaci: [{ id: 5, nome: 'Medrol 16mg', tipo_frequenza: 'fisso', data_inizio: '2026-01-01', data_fine: null, attivo: 1 }],
+        orari: [{ farmaco_id: 5, dose_numero: 1, ancora_riferimento: 'colazione', offset_minuti: 0 }],
+        simulatedNow: '00:01',
+      },
+    });
     const actions = createActions({ dispatch, getState, repo });
 
     // Patch ora_colazione '07:30' → '09:00' on the active profilo.
     const result = await actions.updateProfilo(1, { ora_colazione: '09:00' });
     expect(result).toEqual({ ok: true });
 
-    // buildMultiDayPlan invoked (rebuildPlanFromFresh path).
-    expect(buildMultiDayPlan).toHaveBeenCalled();
-
-    // Last call received the FRESH profilo (ora_colazione '09:00'),
-    // NOT the stale one from getState() (still '07:30').
-    const lastCallArgs = buildMultiDayPlan.mock.calls.at(-1)[0];
-    expect(lastCallArgs.profilo).toMatchObject({
-      id: 1,
-      ora_colazione: '09:00',
-      attivo: 1,
-    });
+    // Tomorrow follows the FRESH profilo, not the stale one of getState().
+    const { payload } = dispatched.find((a) => a.type === 'APPLY_CAMBIO_PROFILO');
+    expect(payload.plan.at(-1).ora_prevista).toBe('09:00');
     // Cross-check: stateRef snapshot is still stale (test sanity).
     expect(getState().profiloAttivo.ora_colazione).toBe('07:30');
-
-    // REBUILD_PLAN dispatched.
-    expect(dispatched.find((a) => a.type === 'REBUILD_PLAN')).toBeDefined();
-    // No error.
     expect(dispatched.find((a) => a.type === 'SET_ERROR')).toBeUndefined();
   });
 });

@@ -90,6 +90,8 @@
  * @property {true} [orario_non_risolvibile]        - Present (true) only when the orario could not be resolved
  *                                                    (P3 containment): ora_prevista is null, the dose is visible
  *                                                    and no write is possible on it.
+ * @property {true} [tolta]                         - Present (true) only when the schedule does not hold this dose any
+ *                                                    more: registered, or to register (cambioOrario.js, planBuilder.js).
  */
 
 /**
@@ -107,6 +109,8 @@
  * @property {LogAssunzione[]} logAssunzioni        - All log rows relevant to the date range.
  * @property {string} startDate                     - 'YYYY-MM-DD', plan start.
  * @property {number} numDays                       - Number of days to build.
+ * @property {Record<string, Array<{firma: string, giorni: object}>>} [oreTenute] - The hours a change of schedule
+ *                                                    keeps, by farmaco (data/repository/oreTenuteStore.js).
  */
 
 /**

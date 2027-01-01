@@ -8,6 +8,7 @@ import {
   fase,
   oltreTn,
   chiaviDaRegistrare,
+  soloDaRegistrare,
   ricalcoloAmmesso,
   annullamentoAmmesso,
 } from './daRegistrare.js';
@@ -57,14 +58,24 @@ describe('daRegistrare -- condizione 5', () => {
     expect(oltreTn(voce({ ora_prevista: null, orario_non_risolvibile: true }), alle('2026-12-27', '23:00'))).toBe(false);
   });
 
-  it('chiaviDaRegistrare: le dosi oltre T + n, tranne quella del gesto', () => {
+  it('chiaviDaRegistrare: le dosi oltre T + n, e quelle tolte dagli orari, tranne quella del gesto', () => {
     const plan = [
       voce({ key: 'a', ora_prevista: '07:00' }),
       voce({ key: 'b', ora_prevista: '08:00' }),
       voce({ key: 'c', ora_prevista: '12:00' }),
+      voce({ key: 'd', ora_prevista: '09:55', tolta: true }),
     ];
     const chiavi = chiaviDaRegistrare(plan, alle(D, '10:00'), { escludi: 'b' });
-    expect([...chiavi]).toEqual(['a']);
+    expect([...chiavi]).toEqual(['a', 'd']);
+  });
+
+  it('una dose tolta dagli orari dopo la sua ora si puo solo registrare, subito; registrata no', () => {
+    // SENTINEL_FO_PIN_TOLTA -- 1f del 31/12/2026.
+    const adesso = alle(D, '08:30');
+    expect(soloDaRegistrare(voce(), adesso)).toBe(false);
+    expect(soloDaRegistrare(voce({ tolta: true }), adesso)).toBe(true);
+    expect(soloDaRegistrare(voce({ tolta: true, stato: 'presa' }), adesso)).toBe(false);
+    expect(soloDaRegistrare(voce(), alle(D, '09:00'))).toBe(true);
   });
 
   it('fase: davanti, in ritardo, oltre; null senza un istante', () => {

@@ -248,6 +248,8 @@ export function DoseCard({
   // of a dose of the copy.
   onRegistra,
   etichettaCopia = null,
+  // The place of the dose in its day: {numero, quante} (state/selectors.js).
+  posto,
 }) {
   const { dark, tokens: t } = useTheme();
   const f = entry.farmaco;
@@ -277,7 +279,10 @@ export function DoseCard({
     ? `1px solid ${t.cardBorder.in_attesa}`
     : '1px solid transparent';
 
-  const doseLabel = f.dosi_giornaliere > 1 ? ` · ${entry.orario.dose_numero}ª dose` : '';
+  // SENTINEL_FO_POSTO_NEL_GIORNO -- choice 5 A of 2026-12-31: the place in the day, by
+  // hour. The number of the dose only where the caller does not know the day.
+  const piuDosi = f.dosi_giornaliere > 1 || (posto?.quante ?? 1) > 1;
+  const doseLabel = piuDosi ? ` · ${posto?.numero ?? entry.orario.dose_numero}ª dose` : '';
   const freqLabel = f.tipo_frequenza === 'intervallo' ? ` · ogni ${f.intervallo_ore}h` : '';
   const pastoColor = getPastoColor(f.relazione_pasto, dark);
 

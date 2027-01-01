@@ -104,9 +104,8 @@ describe('FarmaciTab — P3 modalita\u0027 orari (par.22.198-ter)', () => {
 });
 
 describe('FarmaciTab — P14 avviso dosi passate (P20 par.4.8, par.22.198-duodecies)', () => {
-  // SENTINEL_P20_P14_TESTS -- predicato unificato T_inizio (Q4=a),
-  // gate retrodatazione in edit (Q4-bis=1), soglia TOLLERANZA_MIN (Q2),
-  // copy P17 voce 2. Pattern s.6.243: pin ONLY the Date clock.
+  // SENTINEL_P20_P14_TESTS -- gate retrodatazione in edit (Q4-bis=1).
+  // Pattern s.6.243: pin ONLY the Date clock.
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -158,7 +157,7 @@ describe('FarmaciTab — P14 avviso dosi passate (P20 par.4.8, par.22.198-duodec
     expect(within(drawer).queryByTestId('farmaco-past-doses-warning')).not.toBeInTheDocument();
   });
 
-  it('edit retrodatante mostra avviso con copy P17-2 e rispetta la tolleranza (Q2)', () => {
+  it('edit retrodatante: dice che le dosi gia passate non compaiono', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-01-15T22:00:00'));
 
@@ -169,14 +168,13 @@ describe('FarmaciTab — P14 avviso dosi passate (P20 par.4.8, par.22.198-duodec
     // data_inizio invariata: gate Q4-bis -> nessun avviso su edit neutro.
     expect(within(drawer).queryByTestId('farmaco-past-doses-warning')).not.toBeInTheDocument();
 
-    // Retrodatazione a ieri: la 07:30 conta (oltre tolleranza), la 21:50
-    // no (dentro TOLLERANZA_MIN=15 rispetto a now 22:00) -> singolare.
+    // Retrodatazione a ieri: le dosi di ieri non si creano (decisione 1c del
+    // 31/12/2026). Prima diceva che sarebbero comparse in ritardo.
     fireEvent.change(within(drawer).getByLabelText('Data inizio'), {
       target: { value: '2026-01-14' },
     });
     const warn = within(drawer).getByTestId('farmaco-past-doses-warning');
-    expect(warn).toHaveTextContent(/1 dose di oggi \u00e8 gi\u00e0 passata/);
-    expect(warn).toHaveTextContent(/in ritardo/);
+    expect(warn).toHaveTextContent('Le dosi gi\u00e0 passate non compaiono: si parte dalla prossima.');
     // Non bloccante: Salva resta il gate.
     expect(within(drawer).getByRole('button', { name: 'Salva' })).toBeInTheDocument();
   });

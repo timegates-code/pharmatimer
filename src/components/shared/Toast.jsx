@@ -19,10 +19,9 @@
 //   - as wide as the screen, 12 px of margin a side, 480 px at most: placed at
 //     `left: 50%` it could take only half of it, five lines on a phone
 //     (Roberto, 2026-12-31).
-//   - z-index 50 — sopra sticky header (z-30) / date separator (z-20)
-//     / nav bar (z-30); sotto i drawer modali (z-50 with backdrop —
-//     ma il drawer si chiude prima del toast trigger CP5 commitSave,
-//     quindi nessun conflitto pratico).
+//   - z-index 70 — sopra tutto: dal 31/12/2026 «modifica salvata» arriva insieme al
+//     foglio «Gli orari di oggi» (z-60), che le lascia il posto in alto. Il drawer si
+//     chiude prima del toast.
 //
 // §6.177: il trigger Mit-C (showToast) è caller-side in
 // FarmaciTab.commitSave; questo componente si limita a reagire allo
@@ -70,7 +69,7 @@ export default function Toast() {
         border: `1px solid ${t.greenTx}`,
         boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
         maxWidth: 480,
-        zIndex: 50,
+        zIndex: 70,
       }}
     >
       {toast.message}

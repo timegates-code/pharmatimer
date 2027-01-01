@@ -136,6 +136,9 @@ describe('FarmaciTab: dopo «Salva»', () => {
     const scheda = await schedaNuova(user);
     const dosi = within(scheda).getByLabelText('Dosi giornaliere');
     fireEvent.change(dosi, { target: { value: '3' } });
+    ['pranzo', 'cena'].forEach((ancora, i) => fireEvent.change(
+      within(within(scheda).getByTestId(`orario-row-${i + 1}`)).getByLabelText('Rispetto a'), { target: { value: ancora } },
+    ));
     fireEvent.change(dosi, { target: { value: '1' } });
     await user.click(salva(scheda));
     await user.click(within(scheda).getByRole('button', { name: /ripristina/i }));

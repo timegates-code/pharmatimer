@@ -21,7 +21,7 @@
 // hoisted prima di ciascun test.
 // ============================================================
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 
 const hoist = vi.hoisted(() => ({ repo: null }));
 
@@ -45,7 +45,7 @@ vi.mock('../../data/repository/index.js', () => {
   };
 });
 
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import {
   makeFakeRepo,
   renderWithRealProvider,
@@ -177,5 +177,45 @@ describe('OggiView empty state piano futuro (CP3-bis Opzione A)', () => {
     expect(screen.queryByTestId('empty-state-piano-futuro')).toBeNull();
 
     unmount();
+  });
+});
+
+describe('OggiView, oggi senza dosi: le card di ieri restano (scelta 3 A del 31/12/2026)', () => {
+  // La 23:30 e passata alle 00:30: oggi non ha dosi, e ieri ne ha una ancora da prendere.
+  const FARMACO = {
+    id: 1, nome: 'Medrol 16mg', funzione: 'Test', tipo_frequenza: 'fisso_date', intervallo_ore: null, intervallo_minimo_ore: null,
+    dosi_giornaliere: 1, relazione_pasto: 'indifferente', data_inizio: '2027-01-12', data_fine: '2027-01-14', attivo: 1,
+  };
+  const orario = (id, giorno, minuti) => ({
+    id, farmaco_id: 1, dose_numero: 1, offset_minuti: minuti, ancora_riferimento: 'assoluto', data_specifica: giorno,
+  });
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+  afterEach(() => vi.useRealTimers());
+
+  async function apri(orari) {
+    vi.setSystemTime(new Date('2027-01-13T00:10:00'));
+    hoist.repo = makeFakeRepo({ farmaci: [FARMACO], orari });
+    const utils = renderWithRealProvider(<OggiView />);
+    await waitForReady(utils.ctxRef);
+    return utils;
+  }
+
+  it('alle 00:10 la 23:30 di ieri si vede, con PRESA, sopra «Prossima terapia»', async () => {
+    // SENTINEL_FO_PIN_CARD_DI_IERI
+    await apri([orario(1, '2027-01-12', 1410), orario(2, '2027-01-14', 480)]);
+    const ieri = document.querySelector('[data-entry-key="2027-01-12-1-1"]');
+    expect(ieri).not.toBeNull();
+    expect(within(ieri).getByLabelText('Registra dose presa')).toBeInTheDocument();
+    const prossima = screen.getByText(/prossima terapia/i);
+    expect(ieri.compareDocumentPosition(prossima) & ieri.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // La dose di domani resta dov'era, nel riquadro: nessuna card doppia.
+    expect(document.querySelector('[data-entry-key="2027-01-14-1-1"]')).toBeNull();
+  });
+
+  it('senza dosi ne ieri ne oggi c e solo «Prossima terapia»', async () => {
+    await apri([orario(2, '2027-01-14', 480)]);
+    expect(document.querySelector('[data-entry-key]')).toBeNull();
+    expect(screen.getByText(/prossima terapia/i)).toBeInTheDocument();
   });
 });

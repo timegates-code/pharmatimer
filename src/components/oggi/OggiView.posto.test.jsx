@@ -90,6 +90,13 @@ describe('OggiView -- PRESA sulla prima dose che tiene il posto', () => {
     expect(riga(chiave(3))).toBe('Viene dopo la dose delle 14:00.');
   });
 
+  it('la scritta «Nª dose» segue l ora, e non il numero della riga', async () => {
+    // SENTINEL_FO_PIN_OGGI_NESIMA -- scelta 5 A del 31/12/2026.
+    await apri('07:50', schema(['20:00', '02:00', '08:00']));
+    const scritta = (key) => document.querySelector(`[data-entry-key="${key}"]`).textContent.match(/\dª dose/)[0];
+    expect([2, 3, 1].map((d) => scritta(chiave(d, DOMANI)))).toEqual(['1ª dose', '2ª dose', '3ª dose']);
+  });
+
   it.each([['08:39', false], ['08:40', true]])('alle %s la dose delle 08:40 ha PRESA: %s', async (ora, atteso) => {
     await apri(ora, schema(['08:00', '08:40']));
     expect(haPresa(chiave(1))).toBe(true);

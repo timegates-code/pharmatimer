@@ -99,6 +99,12 @@ describe('UndoModal', () => {
     expect(screen.getByText('Togli la registrazione')).toHaveStyle({ fontSize: '18px' });
   });
 
+  it('l icona di «Togli la registrazione» non si restringe accanto al testo', () => {
+    // SENTINEL_FO_PIN_ICONA -- senza impaginazione si guarda la classe che glielo vieta.
+    renderModal();
+    expect(togli().querySelector('svg').parentElement).toHaveClass('flex-shrink-0');
+  });
+
   it('la riga del secondo tasto dice dove va la dose, calcolato in quel momento', () => {
     // SENTINEL_RA_PIN_DOVE_TORNA
     const { props, rerender } = renderModal();

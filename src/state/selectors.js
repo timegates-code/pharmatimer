@@ -30,6 +30,7 @@
 // with the tick-driven reference.
 
 import { resolveNow } from '../utils/now.js';
+import { addDays, minutesToTime } from '../utils/time.js';
 import { istanteDose } from '../domain/promemoria.js';
 import { applyAnnullaAssunzione } from '../domain/recalc.js';
 import {
@@ -54,6 +55,9 @@ import {
   computeExtendedOccurrencesInWindow,
 } from '../domain/extendedFrequency.js';
 import { valutaCanale } from '../domain/statoCanale.js';
+import { cambiaOrario } from '../domain/cambioOrario.js';
+import { giorniTenuti } from '../domain/planBuilder.js';
+import { bloccaCard, presaNellEsito } from '../domain/esitoRegistrazione.js';
 
 /** Convert 'HH:MM' to minutes-from-midnight. */
 function hhmmToMinutes(hhmm) {
@@ -394,6 +398,133 @@ export function selectDosiCheAspettano(state, now = new Date()) {
     if (prima !== null) aspettano.set(e.key, prima);
   }
   return aspettano;
+}
+
+/**
+ * Choice 5 A of 2026-12-31: the place of each dose among the ones of its farmaco on the
+ * day it is shown, by hour. After a change of hours the number of a dose is only its
+ * name: the 14:00 may be the third, and come second.
+ * SENTINEL_FO_POSTI_NEL_GIORNO
+ * @param {import('./reducer.js').AppState} state
+ * @returns {Map<string, {numero: number, quante: number}>} keyed by dose
+ */
+export function selectPostiNelGiorno(state) {
+  const posti = new Map();
+  for (const { groups } of groupEntriesByDayAndMomento(state.plan ?? [])) {
+    const perFarmaco = new Map();
+    for (const e of groups.flatMap(g => g.entries)) {
+      perFarmaco.set(e.farmaco.id, [...(perFarmaco.get(e.farmaco.id) ?? []), e.key]);
+    }
+    for (const chiavi of perFarmaco.values()) {
+      chiavi.forEach((key, i) => posti.set(key, { numero: i + 1, quante: chiavi.length }));
+    }
+  }
+  return posti;
+}
+
+/**
+ * The specific dates of a form that will not be in Oggi once it is saved, from today on:
+ * the rule of a change (domain/cambioOrario.js) asked before it leaves, for the form to
+ * say it (choice 4 A of 2026-12-31 and point f of the answer to F1). Of a new farmaco,
+ * only the hours of today already past. A date that was there already is the same dose
+ * as before the change, and there is nothing to say of it. Not so the one a dose was
+ * counted for, when that dose goes back to its own date: from now on it is another dose.
+ * SENTINEL_FO_DATE_MANCANTI
+ * @param {import('./reducer.js').AppState} state
+ * @param {{id: number|null, farmaco: object, orari: object[], tenute?: object[]}} scheda
+ *   what would leave with "Salva", and the hours the farmaco has kept on this phone
+ * @param {Date} [now]
+ * @returns {Array<{giorno: string, ora: string, perche: 'passata'|'vicina'|'stessa', vicina: string|null,
+ *   altra: {giorno: string, ora: string, stato: string|null}|null}>}
+ *   `altra`: the dose that is there instead of it
+ */
+export function selectDateMancanti(state, { id, farmaco, orari, tenute = [] }, now = new Date()) {
+  const { dateStr: oggi, hhmm, date } = resolveNow(state, now);
+  const { profiloAttivo: profilo } = state;
+  const diPrima = (state.farmaci ?? []).find(f => f.id === id);
+  if (!diPrima || !profilo) {
+    return orari
+      .filter(o => o.data_specifica === oggi && o.ora_prevista <= hhmm)
+      .map(o => ({ giorno: oggi, ora: o.ora_prevista, perche: 'passata', vicina: null, altra: null }));
+  }
+  const prima = { farmaco: diPrima, orari: (state.orari ?? []).filter(o => o.farmaco_id === id), profilo };
+  let righe;
+  try {
+    ({ righe } = cambiaOrario({
+      prima,
+      dopo: { farmaco: { ...diPrima, ...farmaco }, orari, profilo },
+      piano: state.plan ?? [], giornoDelPiano: state.lastBuiltForDay ?? oggi, tenute,
+      registro: state.preseUscite ?? [], esiti: state.esiti ?? {}, oggi, adessoMs: date.getTime(),
+    }));
+  } catch {
+    // The same failure stops the change at "Salva", and is said there (point m).
+    return [];
+  }
+  const elenco = new Set(orari.map(o => `${o.data_specifica} ${o.ora_prevista}`));
+  const lasciate = new Set(Object.entries(giorniTenuti(tenute, prima)).flatMap(([giorno, { dosi }]) => (
+    dosi.filter(d => elenco.has(`${giorno} ${d.ora}`)).map(d => d.alPostoDi)
+  )));
+  const cera = new Set(
+    prima.orari.map(o => `${o.data_specifica} ${minutesToTime(Number(o.offset_minuti))}`).filter(d => !lasciate.has(d))
+  );
+  return righe
+    .filter(r => r.nuova !== null && r.nuova.giorno >= oggi && !cera.has(`${r.nuova.giorno} ${r.nuova.ora}`))
+    .map(r => ({
+      ...r.nuova,
+      perche: r.perche ?? (r.manca ? 'stessa' : 'passata'),
+      vicina: r.vicina ?? null,
+      altra: r.dose && { ...r.dose, stato: r.stato ?? null },
+    }));
+}
+
+/**
+ * The doses of yesterday a farmaco still has in Oggi, as dates of its form: one of them
+ * can go back in the list though its day is past. It is that very dose, and no past one
+ * comes of it (answer 2 of 2027-01-01; domain/cambioOrario.js).
+ * SENTINEL_FO_DATE_DI_IERI
+ * @param {import('./reducer.js').AppState} state
+ * @param {number|null} farmacoId
+ * @param {string} oggi 'YYYY-MM-DD'
+ * @returns {Array<{data: string, ora: string}>}
+ */
+export function selectDateDiIeri(state, farmacoId, oggi) {
+  const ieri = addDays(oggi, -1);
+  return (state.plan ?? [])
+    .filter(e => e.farmaco.id === farmacoId && e.dateStr === ieri && e.ora_prevista !== null)
+    .map(e => ({ data: ieri, ora: e.ora_prevista }));
+}
+
+/**
+ * What a farmaco would take away with it, deleted or ended before today: its doses whose
+ * hour has come and that nobody has registered (decision 8 of 2026-12-31), and its
+ * declared prese the Mini has not registered (point i of the answer to F1), the ones of
+ * the doses that left the plan too.
+ * SENTINEL_FO_DA_CHIUDERE
+ * @param {import('./reducer.js').AppState} state
+ * @param {number} farmacoId
+ * @param {{dopoIl?: string}} [opzioni] only the doses of the days after this one
+ * @param {Date} [now]
+ * @returns {{nonRegistrate: Array<{giorno: string, ora: string}>, daChiarire: Array<{giorno: string, ora: string|null}>}}
+ */
+export function selectDosiDaChiudere(state, farmacoId, { dopoIl = '' } = {}, now = new Date()) {
+  const adessoMs = resolveNow(state, now).date.getTime();
+  const esitoDi = e => state.esiti?.[e.key] ?? null;
+  const presaAperta = esito => bloccaCard(esito) && presaNellEsito(esito) !== null;
+  const quando = e => ({ giorno: effectiveDateStr(e), ora: effHHMM(e) });
+  const passata = e => {
+    const t = istanteDose(e);
+    return t !== null && t <= adessoMs;
+  };
+  const sue = (state.plan ?? []).filter(e => e.farmaco.id === farmacoId && e.dateStr > dopoIl);
+  const uscite = selectEsitiFuoriPiano(state)
+    .filter(e => dopoIl === '' && e.farmaco_id === farmacoId && presaAperta(e))
+    .map(e => ({ dateStr: e.data, ora_prevista: e.ora_prevista?.slice(0, 5) ?? null, ora_ricalcolata: e.ora_ricalcolata ?? null }));
+  return {
+    nonRegistrate: sue
+      .filter(e => ['prevista', 'ricalcolata'].includes(e.stato) && !bloccaCard(esitoDi(e)) && passata(e))
+      .map(quando),
+    daChiarire: [...uscite, ...sue.filter(e => presaAperta(esitoDi(e)))].map(quando),
+  };
 }
 
 /**

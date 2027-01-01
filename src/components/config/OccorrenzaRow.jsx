@@ -16,10 +16,12 @@
 export default function OccorrenzaRow({ index, occorrenza, onChange, onRemove, theme: t }) {
   const dataId = `occ-data-${index}`;
   const oraId = `occ-ora-${index}`;
+  // SENTINEL_FO_RIGA_A_CAPO -- where the three do not fit, 390 px and less, the last ones go
+  // on a line of their own: the button that takes the date away was off the screen.
   return (
     <div
       data-testid={`occorrenza-row-${index}`}
-      className="rounded border p-3 flex items-end gap-2"
+      className="rounded border p-3 flex flex-wrap items-end gap-2"
       style={{ background: t.modalBg, borderColor: t.tapBd }}
     >
       <div className="flex flex-col gap-1 flex-1">

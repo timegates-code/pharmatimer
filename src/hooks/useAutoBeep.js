@@ -73,6 +73,7 @@ export function useAutoBeep(entries, now, playBeepFn) {
     for (const e of entries) {
       if (e.dateStr !== now.dateStr) continue;
       if (e.stato !== 'prevista' && e.stato !== 'ricalcolata') continue;
+      if (e.tolta === true) continue; // taken away from the schedule: only to register.
       const eff = e.ora_ricalcolata ?? e.ora_prevista;
       if (eff == null) continue; // P3: a dose without a time never beeps.
       const doseMin = timeToMinutes(eff);

@@ -8,12 +8,11 @@
 //     (decisione 2), non di questo file: qui la conseguenza si DICHIARA.
 //   - il delta e in minuti REALI, e la dose scivolata si misura dal primo
 //     istante esistente.
-//   - ricalcolaPianoDaProfilo risolve la etichetta sul giorno della voce.
 // Ogni test asserisce un fatto falso senza ora legale (`make controllo-dst`).
 // ============================================================
 import { describe, it, expect } from 'vitest';
 import { buildMultiDayPlan } from './planBuilder.js';
-import { applyAssunzione, ricalcolaPianoDaProfilo } from './recalc.js';
+import { applyAssunzione } from './recalc.js';
 import { calcolaDelta } from '../utils/time.js';
 
 const profilo = {
@@ -124,22 +123,5 @@ describe('delta sulla dose scivolata, 29 marzo', () => {
       oraEffettiva: '03:30',
     });
     expect(alle330.plan[0].delta_minuti).toBe(30);
-  });
-});
-
-describe('ricalcolaPianoDaProfilo risolve sul giorno della voce', () => {
-  it('un profilo con colazione alle 02:30 etichetta la dose del 29 marzo a 03:00 e quella del 28 a 02:30', () => {
-    const orarioColazione = [
-      { ...orario(1, 0), ancora_riferimento: 'colazione' },
-    ];
-    const farmacoFisso = { ...farmacoOgni8, tipo_frequenza: 'fisso', intervallo_ore: null, intervallo_minimo_ore: null, dosi_giornaliere: 1 };
-    const plan = pianoDa('2026-03-28', 2, orarioColazione, farmacoFisso);
-    expect(plan.map((e) => e.ora_prevista)).toEqual(['07:30', '07:30']);
-    const nottambulo = { ...profilo, ora_colazione: '02:30' };
-    const dopo = ricalcolaPianoDaProfilo(plan, nottambulo);
-    expect(dopo.map((e) => [e.dateStr, e.ora_prevista])).toEqual([
-      ['2026-03-28', '02:30'],
-      ['2026-03-29', '03:00'],
-    ]);
   });
 });

@@ -77,11 +77,17 @@
 //   §6.184 (CP8 v3)  — dosi_giornaliere auto-locked extended.
 //   §6.185 (CP8 v3)  — cascade ConfirmModal 4° consumer + sequencing.
 //   §6.187 (CP9 v3)  — gate UI custom_minimo + cleanup form-state extended.
+//
+// Since 2026-12-31 (cause 14 of the phase 1) the rows that follow the number of
+// doses, and the reason "Salva" is off, are in domain/schedaFarmaco.js: §6.178's
+// check on data_inizio is one of its reasons.
 // ============================================================
 
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAppContext } from '../../state/AppContext.jsx';
-import { selectFarmaci } from '../../state/selectors.js';
+import { selectDateDiIeri, selectDateMancanti, selectDosiDaChiudere, selectFarmaci } from '../../state/selectors.js';
+import { leggiOreTenute } from '../../data/repository/oreTenuteStore.js';
+import { useNow } from '../../hooks/useNow.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useModalA11y } from '../../hooks/useModalA11y.js';
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges.js';
@@ -93,29 +99,47 @@ import { computeTInizio, firstDoseAfterTInizio } from '../../domain/startBoundar
 // si RIUSA: riscriverla qui sarebbe LC-64. Nuovo arco UI -> domain; il
 // grafo resta ACICLICO (extendedStride importa solo utils/time).
 import { isCivilDayStride } from '../../domain/extendedStride.js';
-import { TOLLERANZA_MIN } from '../../domain/constants.js';
+import {
+  DATE_MAX, GIORNI_MAX, cambiaRiga, motivoSalva, quanteDosi, ridimensiona, rigaDaScegliere, senzaOra, senzaScarto,
+} from '../../domain/schedaFarmaco.js';
 import { ESITI_SALVA, STATI_INCERTO } from '../../domain/salvataggio.js';
 import { defaultNewId } from '../../domain/outboxSplitter.js';
+import { resolveNow } from '../../utils/now.js';
+import { addDays, localDateStr } from '../../utils/time.js';
+import { fattiDataMancante, fattiMotivoSalva, giornoEsteso, quandoDose } from '../../utils/uiState.js';
 import {
   SALVA_AZIONE,
   SALVA_IN_CORSO,
   ELIMINA_AZIONE,
+  ELIMINA_CHE_COSA,
   ELIMINA_IN_CORSO,
   AVVISO_CONFLITTO_AZIONE,
   FARMACO_SENZA_ORARI,
+  FINE_PASSATA_TITOLO,
+  INIZIO_INDIETRO,
+  testiDaChiuderePrima,
+  testoDataMancante,
+  testoFinePassata,
   testoModificaSalvata,
+  testoMotivoSalva,
+  testoRiepilogoGiorno,
   testoSalvaNonRiuscito,
   testoEliminaNonRiuscito,
   testoSalvataggioIncerto,
+  testoSuoEsito,
 } from '../../utils/testi.js';
 import ConfirmModal from '../shared/ConfirmModal.jsx';
 import UnsavedChangesModal from './UnsavedChangesModal.jsx';
+import GuidaDate from './GuidaDate.jsx';
 import OrarioRow from './OrarioRow.jsx';
 import OccorrenzaRow from './OccorrenzaRow.jsx';
 import FormField from './FormField.jsx';
 import FormSelect from './FormSelect.jsx';
 import FormTextarea from './FormTextarea.jsx';
 import FormCheckbox from './FormCheckbox.jsx';
+
+/** The causes of a "Salva" that never left the phone. */
+const NON_PARTITO = Object.freeze(['offline', 'memoria', 'calcolo']);
 
 // ------------------------------------------------------------
 // Enums + defaults.
@@ -132,13 +156,6 @@ const RELAZIONE_PASTO_OPTIONS = [
 
 // CP8 §6.183: extended threshold strict > 24h (§22.42 EXT.3' Q2=a).
 const EXTENDED_THRESHOLD_HOURS = 24;
-// P15-B (P5): 41 = massimo giorni civili rappresentabili su
-// `intervallo_ore` DECIMAL(4,1): 41*24 = 984 <= 999.9. Chiude B28
-// strutturalmente (il dominio non puo piu eccedere la colonna).
-// Le due costanti del vecchio dominio ore-residue (max 23.5, passo 0.5)
-// sono MORTE: il ramo 'ore' e ora un select a dominio chiuso, non piu un
-// input numerico libero. SENTINEL_P15B_COSTANTI
-const GIORNI_MAX = 41;
 
 // P15-B (P5): dominio chiuso del ramo 'ore' (Q-P15-1-A', label neutre).
 // Sede unica: consumato dal <select> del widget e dalla derivazione al
@@ -220,19 +237,12 @@ const EMPTY_FORM = {
 };
 
 function todayIso() {
-  const d = new Date();
-  const y  = d.getFullYear();
-  const m  = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${dd}`;
+  return localDateStr(new Date());
 }
 
+/** The day after on the calendar: 24 hours later is another day on two nights a year. */
 function tomorrowIso() {
-  const d = new Date(Date.now() + 86400000);
-  const y  = d.getFullYear();
-  const m  = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${dd}`;
+  return addDays(todayIso(), 1);
 }
 
 // ------------------------------------------------------------
@@ -310,8 +320,6 @@ function formatFrequencyLabel(intervalloOre) {
 // fisso_date helpers (F14 Blocco 2, Spec v1.16 — lista piatta).
 // SENTINEL_PAR_22_154_FISSODATE
 // ------------------------------------------------------------
-
-const OCCORRENZE_MAX_DATES = 30;
 
 // SENTINEL_PAR_22_157_UXG_GROUPING -- F14 Blocco 4 (par.22.157), UX-g A-flat/visual.
 // Re-layout presentazionale della sezione "Date e orari": grouping per data.
@@ -700,6 +708,10 @@ function FarmacoDrawer({
 }) {
   const { state, actions } = useAppContext();
   const titleId = useId();
+  // The clock walks while the form is open: "today" may change under it.
+  const adesso = useNow();
+  const { dateStr: oggi } = adesso;
+  const [, rinfresca] = useState(0);
 
   const profiloAttivo = useMemo(() => {
     const direct = state.profiloAttivo;
@@ -713,8 +725,11 @@ function FarmacoDrawer({
     if (mode === 'edit' && editingId != null) {
       const f = allFarmaci.find((x) => x.id === editingId);
       if (f) {
+        // SENTINEL_FO_ORARI_DELLA_SCHEDA -- the rows of the specific dates are not rows
+        // of every day: they are in `occorrenze` below. A farmaco without rows of its
+        // own has them to fill in, and never a breakfast the Mini does not hold.
         const filtered = (state.orari || [])
-          .filter((o) => o.farmaco_id === editingId)
+          .filter((o) => o.farmaco_id === editingId && o.data_specifica == null)
           .sort((a, b) => a.dose_numero - b.dose_numero)
           .map((o) => ({
             dose_numero: o.dose_numero,
@@ -724,15 +739,13 @@ function FarmacoDrawer({
           }));
         const orariInit = filtered.length > 0
           ? filtered
-          : [makeDefaultOrario(1)];
+          : ridimensiona({ orari: [], daParte: [] }, f.dosi_giornaliere ?? 1).orari;
         // F14 Blocco 2 (fisso_date): ricostruzione occorrenze (data,ora) dalle
         // righe datate. SENTINEL_PAR_22_154_FISSODATE.
         const occorrenzeInit = occorrenzeFromOrari(
           (state.orari || []).filter((o) => o.farmaco_id === editingId),
         );
-        const dosi = filtered.length > 0
-          ? String(filtered.length)
-          : (f.dosi_giornaliere != null ? String(f.dosi_giornaliere) : '1');
+        const dosi = String(orariInit.length);
         // P15-B (P4): DERIVAZIONE del ramo di inserimento dal valore DB.
         // `intervallo_modo` non e persistito: `intervallo_ore` e la sola
         // fonte. L ordine delle regole e VINCOLANTE.
@@ -743,8 +756,7 @@ function FarmacoDrawer({
         if (f.tipo_frequenza === 'intervallo') {
           const oreDb = f.intervallo_ore != null ? Number(f.intervallo_ore) : null;
           if (oreDb == null) {
-            // Nessun valore: campi vuoti, Salva bloccato da
-            // hasIntervalloOreRequired.
+            // Nessun valore: campi vuoti, Salva bloccato da motivoSalva.
           } else if (ORE_OPTIONS.some((opt) => Number(opt.value) === oreDb)) {
             intervalloOreResStr = String(oreDb);
           } else if (
@@ -889,43 +901,32 @@ function FarmacoDrawer({
         next = applyExtendedTransition(f, next);
       }
 
-      // Sync orari rows when dosi_giornaliere changes (AMB-8c.C).
-      // Skip when extended (dosi locked at 1, no sync needed).
-      if (name === 'dosi_giornaliere' && !isExtendedFromForm(next)) {
-        const desired = Math.max(1, Number(value) || 1);
-        const current = f.orari.length;
-        if (desired > current) {
-          // P3 par.22.198-ter: in modalita' 'orari specifici' (tutte le
-          // righe assoluto) le nuove righe continuano il passo di
-          // intervallo dall'ultima. SENTINEL_PAR_22_198_TER_P3_ADD
-          const allAssoluto = f.orari.length > 0 &&
-            f.orari.every((o) => o.ancora_riferimento === 'assoluto');
-          const stepMin = intervalloStepMinutes(next);
-          const lastOffset = f.orari.length > 0
-            ? Number(f.orari[f.orari.length - 1].offset_minuti) || 0
-            : SPECIFICI_PRIMA_DOSE_MIN;
-          const added = [];
-          for (let i = current + 1; i <= desired; i++) {
-            added.push(
-              allAssoluto && stepMin
-                ? makeAssolutoOrario(i, lastOffset + (i - current) * stepMin)
-                : makeDefaultOrario(i),
-            );
-          }
-          next.orari = [...f.orari, ...added];
-          setRemovedOrari([]);
-        } else if (desired < current) {
-          const keep = f.orari.slice(0, desired);
-          const dropped = f.orari.slice(desired);
-          next.orari = keep;
-          setRemovedOrari(dropped);
-        } else {
-          setRemovedOrari([]);
-        }
-      }
-
       return next;
     });
+    setDirty(true);
+  }
+
+  /**
+   * The number of doses, and the rows that follow it (AMB-8c.C). SENTINEL_FO_QUANTE_DOSI
+   * -- decision 4 of 2026-12-31: an empty field, or one that is not a number of doses,
+   * changes nothing, and the hour of a dose added is chosen by the person.
+   */
+  function updateDosi(value) {
+    const quante = quanteDosi(value);
+    const passo = intervalloStepMinutes(form);
+    // P3 par.22.198-ter: in modalita' 'orari specifici' (tutte le righe assoluto) le
+    // nuove righe continuano il passo di intervallo dall'ultima.
+    // SENTINEL_PAR_22_198_TER_P3_ADD
+    const colPasso = passo !== null &&
+      form.orari.every((o) => o.ancora_riferimento === 'assoluto' && !senzaOra(o));
+    const righe = { orari: form.orari, daParte: removedOrari };
+    const { orari, daParte } = quante === null ? righe : ridimensiona(righe, quante, (sue) => (
+      colPasso
+        ? makeAssolutoOrario(sue.length + 1, Number(sue.at(-1).offset_minuti) + passo)
+        : rigaDaScegliere(sue.length + 1)
+    ));
+    setForm((f) => ({ ...f, dosi_giornaliere: value, orari }));
+    setRemovedOrari(daParte);
     setDirty(true);
   }
 
@@ -940,7 +941,7 @@ function FarmacoDrawer({
       const ext = isExtendedFromForm(f);
       const orari = f.orari.map((o, i) => {
         if (i !== index) return o;
-        const row = { ...o, [name]: value };
+        const row = cambiaRiga(o, name, value);
         if (ext && row.ancora_riferimento !== 'assoluto') {
           row.offset_minuti = 0;
         }
@@ -1027,7 +1028,7 @@ function FarmacoDrawer({
   }
 
   function wizardStart() {
-    setWizard({ step: 'data', data: '', k: 1, orari: [''], oraIdx: 0, pending: [] });
+    setWizard({ step: 'data', data: '', k: 1, orari: [''], oraIdx: 0 });
   }
   function wizardCancel() {
     setWizard(null);
@@ -1068,32 +1069,15 @@ function FarmacoDrawer({
       return w;
     });
   }
+  // SENTINEL_FO_VA_BENE -- decision 5 of 2026-12-31: the day goes in the list now. Kept
+  // aside until "No, ho finito", it went away with "Annulla" and with "Salva".
   function wizardConfirmDay() {
-    setWizard((w) => {
-      if (!w) return w;
-      const pairs = w.orari.filter((o) => o).map((o) => ({ data: w.data, ora: o }));
-      return { ...w, pending: [...w.pending, ...pairs], step: 'altra' };
-    });
-  }
-  function wizardAnotherDay() {
-    setWizard((w) => (
-      w ? { ...w, step: 'data', data: '', k: 1, orari: [''], oraIdx: 0 } : w
-    ));
-  }
-  function wizardFinish() {
-    if (wizard && wizard.pending.length) mergeOccorrenzeFromWizard(wizard.pending);
-    setWizard(null);
+    mergeOccorrenzeFromWizard(wizard.orari.filter(Boolean).map((ora) => ({ data: wizard.data, ora })));
+    wizardPatch({ step: 'altra' });
   }
 
   function undoTrim() {
-    if (!removedOrari.length) return;
-    setForm((f) => ({
-      ...f,
-      dosi_giornaliere: String(f.orari.length + removedOrari.length),
-      orari: [...f.orari, ...removedOrari],
-    }));
-    setRemovedOrari([]);
-    setDirty(true);
+    updateDosi(String(form.orari.length + removedOrari.length));
   }
 
   /**
@@ -1194,7 +1178,7 @@ function FarmacoDrawer({
     }
     // P15-B (P2): sede 3 di 4. La colonna DB `intervallo_ore` si ricostruisce
     // dal RAMO ATTIVO, non dalla somma dei due campi. Con modo '' (quarantena)
-    // resta null: Salva e comunque bloccato da hasIntervalloOreRequired.
+    // resta null: Salva e comunque bloccato da motivoSalva.
     // SENTINEL_P15B_NORMALIZE_RAMO
     let intervalloOre = null;
     if (tipo === 'intervallo') {
@@ -1235,7 +1219,7 @@ function FarmacoDrawer({
     };
     const orari = f.orari.map((o) => ({
       dose_numero: Number(o.dose_numero),
-      offset_minuti: Number(o.offset_minuti) || 0,
+      offset_minuti: Number(o.offset_minuti),
       ancora_riferimento: o.ancora_riferimento,
       descrizione_momento: trimOrNull(o.descrizione_momento),
       // BUG-k fix (s.6.246, Opzione B): include the PWA-computed
@@ -1252,7 +1236,7 @@ function FarmacoDrawer({
       ora_prevista: computeOraPrevista(
         {
           dose_numero: Number(o.dose_numero),
-          offset_minuti: Number(o.offset_minuti) || 0,
+          offset_minuti: Number(o.offset_minuti),
           ancora_riferimento: o.ancora_riferimento,
         },
         profiloAttivo,
@@ -1278,9 +1262,17 @@ function FarmacoDrawer({
   // What the last "Salva", and the last "Elimina", said when not confirmed.
   const [avvisoSalva, setAvvisoSalva] = useState(null);
   const [avvisoElimina, setAvvisoElimina] = useState(null);
-  // Not avvisoSalva: who corrects further up and tries again from there must see
-  // "Salvo..." where they tapped, while the notice of before is gone.
-  const [piedeFermo, setPiedeFermo] = useState(false);
+
+  // SENTINEL_FO_SUO_ESITO -- the list has said how the last "Salva" of this very form
+  // ended: "Non so se ..." is not true any more. The other lines are at its top.
+  const incerti = state.salvataggiIncerti ?? [];
+  const suo = incerti.find((r) => r.codice === invio.current.id);
+  useEffect(() => {
+    if (!suo || suo.stato === STATI_INCERTO.ATTESA || inCorso.current) return;
+    if (suo.stato === STATI_INCERTO.DA_RIFARE) formIncerto.current = null;
+    setAvvisoSalva(testoSuoEsito(suo));
+    // deps volutamente incomplete -- react-hooks non e installato in eslint.config.js
+  }, [suo?.stato]);
 
   function inizia() {
     inCorso.current = true;
@@ -1295,10 +1287,6 @@ function FarmacoDrawer({
   // ("Compilazione guidata"). null = chiuso. SENTINEL_PAR_22_160_UXF_WIZARD.
   const [wizard, scriviWizard] = useState(null);
   const setWizard = seNonSalva(scriviWizard);
-
-  function isoToday() {
-    return todayIso();
-  }
 
   // P20 par.4.8 -- local wall-clock 'YYYY-MM-DDTHH:MM'. In create-mode
   // the farmaco has no created_at yet: "now" is the proxy of the
@@ -1330,11 +1318,10 @@ function FarmacoDrawer({
       if (!result?.ok) {
         if (result?.farmacoId != null) setScrittoSulMini(result.farmacoId);
         // A "Salva" that did not leave says nothing of the one before.
-        if (result?.causa !== 'offline') {
+        if (!NON_PARTITO.includes(result?.causa)) {
           formIncerto.current = result?.esito === ESITI_SALVA.NON_SI_SA ? form : null;
         }
         setAvvisoSalva(result?.testo ?? testoSalvaNonRiuscito(result ?? {}));
-        setPiedeFermo(true);
         return result;
       }
       if (mode === 'create') {
@@ -1375,7 +1362,7 @@ function FarmacoDrawer({
    * without duplicating the past-date check (§6.185 sequencing).
    */
   async function proceedSaveOrIntercept(payload) {
-    if (payload.farmacoData.data_fine && payload.farmacoData.data_fine < isoToday()) {
+    if (payload.farmacoData.data_fine && payload.farmacoData.data_fine < todayIso()) {
       setDataFinePendingPayload(payload);
       setDataFineConfirmOpen(true);
       return;
@@ -1384,6 +1371,13 @@ function FarmacoDrawer({
   }
 
   async function handleSalva() {
+    // SENTINEL_FO_RICONTROLLA -- the form was drawn up to a minute ago: midnight, or the
+    // hour of a dose, may have gone by. What it has not said yet comes before the save.
+    const poi = guardaScheda(resolveNow(state));
+    if (poi.motivo !== null || JSON.stringify(poi.mancanti) !== JSON.stringify(mancanti)) {
+      rinfresca((n) => n + 1);
+      return;
+    }
     const payload = normalizeForm(form);
     // CP8 §6.185: cascade interceptor — extended form with >1 orari rows
     // means user added rows before flipping to extended (or imported
@@ -1471,25 +1465,16 @@ function FarmacoDrawer({
     form.intervallo_ore_residue,
   ]);
 
-  const hasIntervalloOreRequired =
-    form.tipo_frequenza !== 'intervallo' || intervalloOreTotal > 0;
-
-  // P15-B (P5): i due validatori del vecchio widget sono MORTI. Erano
-  // PERMISSIVI (ammettevano '' come valido) e servivano a colorare il bordo
-  // di due input numerici liberi. Il ramo 'ore' e ora un select a dominio
-  // chiuso -- non c e nulla da validare -- e il dominio di Giorni e
-  // diventato un REQUISITO DI SALVA, non un avviso estetico: vedi D1 in
-  // `allRequiredFilled`.
-
-  const dataInizioValid = mode === 'edit' || form.data_inizio >= todayIso();
-
   const isFissoDate = form.tipo_frequenza === 'fisso_date';
+  // A day of the guide that is not in the list yet: something written, not saved.
+  const guidaAMeta = isFissoDate && wizard !== null && wizard.step !== 'altra' &&
+    (wizard.data !== '' || wizard.orari.some(Boolean));
 
   // P1 par.22.198-ter: progressive disclosure flag (D1).
   // SENTINEL_PAR_22_198_TER_P1_FLAG
   const tipoSelected = form.tipo_frequenza !== '';
 
-  // F14 Blocco 2 (fisso_date): derivazioni read-only + validazione. SENTINEL_PAR_22_154_FISSODATE.
+  // F14 Blocco 2 (fisso_date): derivazioni read-only. SENTINEL_PAR_22_154_FISSODATE.
   const fissoDateDerived = useMemo(() => {
     const occ = form.occorrenze || [];
     const filled = occ.filter((oc) => oc.data && oc.ora);
@@ -1505,15 +1490,8 @@ function FarmacoDrawer({
       seen.add(key);
     }
     const distinctDates = new Set(filled.map((oc) => oc.data)).size;
-    const today = todayIso();
-    const hasPastInCreate = mode === 'create' && filled.some((oc) => oc.data < today);
+    const hasPastInCreate = mode === 'create' && filled.some((oc) => oc.data < oggi);
     const d = deriveOccorrenzePayload(occ);
-    const valid =
-      occ.length > 0 &&
-      allFilled &&
-      !hasDuplicate &&
-      distinctDates <= OCCORRENZE_MAX_DATES &&
-      !hasPastInCreate;
     return {
       dataInizio: d.dataInizio,
       dataFine: d.dataFine,
@@ -1522,9 +1500,8 @@ function FarmacoDrawer({
       hasDuplicate,
       hasPastInCreate,
       allFilled,
-      valid,
     };
-  }, [form.occorrenze, mode]);
+  }, [form.occorrenze, mode, oggi]);
 
   // F14 Blocco 4 (par.22.157, UX-g): sequenza di RENDER raggruppata per data.
   // Produce una lista PIATTA di item (header | row | add) renderizzati come
@@ -1550,33 +1527,6 @@ function FarmacoDrawer({
     return items;
   }, [form.occorrenze]);
 
-  const allRequiredFilled = isFissoDate
-    ? (
-        form.nome.trim().length > 0 &&
-        form.relazione_pasto !== '' &&
-        fissoDateDerived.valid
-      )
-    : (
-        form.nome.trim().length > 0 &&
-        form.tipo_frequenza !== '' &&
-        form.dosi_giornaliere !== '' && Number(form.dosi_giornaliere) > 0 &&
-        form.relazione_pasto !== '' &&
-        form.data_inizio !== '' &&
-        dataInizioValid &&
-        hasIntervalloOreRequired &&
-        // P15-B (D1): completamento del VINCOLO CONGIUNTO INTERO di Q2=(P).
-        // Il dominio di Giorni (intero, 2..GIORNI_MAX) e ora CONDIZIONE DI
-        // SALVA, non piu un bordo rosso su un campo comunque salvabile.
-        // Sotto modo 'ore' il conjunct e vacuo: il select non consente
-        // valori fuori dominio. SENTINEL_P15B_D1
-        (form.intervallo_modo !== 'giorni' || (
-          form.intervallo_giorni !== '' &&
-          Number.isInteger(Number(form.intervallo_giorni)) &&
-          Number(form.intervallo_giorni) >= 2 &&
-          Number(form.intervallo_giorni) <= GIORNI_MAX
-        ))
-      );
-
   const duplicateMatch = useMemo(() => {
     const q = form.nome.trim().toLowerCase();
     if (!q) return null;
@@ -1596,11 +1546,12 @@ function FarmacoDrawer({
   const orariPreview = useMemo(() => {
     if (!profiloAttivo) return form.orari.map(() => null);
     return form.orari.map((o) => {
+      if (senzaOra(o) || senzaScarto(o)) return null;
       try {
         return computeOraPrevista(
           {
             dose_numero: o.dose_numero,
-            offset_minuti: Number(o.offset_minuti) || 0,
+            offset_minuti: Number(o.offset_minuti),
             ancora_riferimento: o.ancora_riferimento,
           },
           profiloAttivo,
@@ -1628,38 +1579,17 @@ function FarmacoDrawer({
       : null;
   }, [orariPreview]);
 
-  // P14 (storico D4 par.22.198-ter, SENTINEL_PAR_22_198_TER_P14) --
-  // ridimensionata P20 par.4.8 (par.22.198-duodecies): predicato
-  // unificato su T_inizio (Q4=a), gate retrodatazione in edit
-  // (Q4-bis=1: solo se data_inizio e' cambiata in questa sessione di
-  // edit), soglia = badge "in ritardo" di Oggi (Q2: TOLLERANZA_MIN),
-  // extended e fisso_date esclusi (Q3). In create il proxy del confine
-  // e' "now" (SENTINEL_P20_NOW_PROXY): con data_inizio = oggi nessuna
-  // dose passata e' >= T_inizio (silenzio, le dosi sono escluse dal
-  // piano); con data_inizio nel passato il save e' comunque bloccato da
-  // dataInizioValid -> conteggio 0. SENTINEL_P20_P14_PREDICATE
-  const pastDosesToday = useMemo(() => {
-    if (isFissoDate || isExtendedForm) return 0;
-    const today = todayIso();
-    if (!form.data_inizio || form.data_inizio > today) return 0;
-    if (mode === 'create' && form.data_inizio < today) return 0;
-    if (mode === 'edit' && form.data_inizio === initial.data_inizio) return 0;
-    const createdAt = mode === 'edit'
-      ? (allFarmaci.find((x) => x.id === editingId)?.created_at ?? null)
-      : localNowIsoMinutes();
-    const tInizio = computeTInizio(form.data_inizio, createdAt);
-    if (tInizio == null) return 0;
-    const now = new Date();
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    return orariPreview.filter((x) => {
-      if (typeof x !== 'string' || !/^\d{2}:\d{2}$/.test(x)) return false;
-      if (`${today}T${x}` < tInizio) return false;
-      const [h, m] = x.split(':').map(Number);
-      return h * 60 + m < nowMin - TOLLERANZA_MIN;
-    }).length;
-  }, [mode, isFissoDate, isExtendedForm, form.data_inizio, initial, orariPreview, allFarmaci, editingId]);
+  // SENTINEL_FO_INIZIO_INDIETRO -- 1c of 2026-12-31: a start moved back creates no past
+  // dose. Said only where some would have been: Oggi shows yesterday and today, and a
+  // therapy already going before yesterday changes nothing there. In place of the P14 of
+  // par.22.198-ter ("compariranno come in ritardo"), extended and specific dates out as
+  // it had them (Q3).
+  const inizioIndietro = mode === 'edit' && !isFissoDate && !isExtendedForm &&
+    form.data_inizio !== '' && form.data_inizio < initial.data_inizio && initial.data_inizio >= oggi &&
+    (form.data_inizio < oggi || (form.data_inizio === oggi && orariPreview.some((ora) => ora !== null && ora <= adesso.hhmm)));
 
   const isDirty = useMemo(() => {
+    if (guidaAMeta) return true;
     for (const k of Object.keys(EMPTY_FORM)) {
       if (k === 'orari' || k === 'occorrenze') continue;
       if (form[k] !== initial[k]) return true;
@@ -1686,12 +1616,41 @@ function FarmacoDrawer({
       ) return true;
     }
     return false;
-  }, [form, initial]);
+  }, [form, initial, guidaAMeta]);
 
-  const canSave =
-    (mode === 'create' || isDirty) &&
-    allRequiredFilled &&
-    !minimoInvalid;
+  /**
+   * What the form has to say at an instant: the reason "Salva" is off, and the dates it
+   * holds that will not be in Oggi. The dates only when nothing else is in the way.
+   */
+  function guardaScheda({ dateStr, date }) {
+    const perche = motivoSalva(form, {
+      oggi: dateStr, nuovo: mode === 'create', esteso: isExtendedForm, intervalloOre: intervalloOreTotal,
+      minimoTroppoLungo: minimoInvalid, ore: orariPreview, guidaAMeta,
+      salvate: [...initial.occorrenze, ...selectDateDiIeri(state, editingId, dateStr)],
+    });
+    if (perche !== null || !isFissoDate) return { motivo: perche, mancanti: [] };
+    const { farmacoData, orari } = normalizeFissoDate(form);
+    const id = mode === 'edit' ? editingId : scrittoSulMini;
+    const scheda = { id, farmaco: farmacoData, orari, tenute: leggiOreTenute()[id] };
+    return { motivo: null, mancanti: selectDateMancanti(state, scheda, date) };
+  }
+  const { motivo, mancanti } = guardaScheda(adesso);
+  const canSave = (mode === 'create' || isDirty) && motivo === null;
+
+  // SENTINEL_FO_RESTA_FERMO -- once at the bottom the footer stays there: "Salva", just
+  // turned on again, would go below the screen under the finger, and "Salvo..." with it.
+  const haDetto = useRef(false);
+  if (motivo !== null || mancanti.length > 0 || avvisoSalva !== null) haDetto.current = true;
+  const piedeFermo = haDetto.current;
+
+  /** What a window that makes doses go away says of them: the ones after `dopoIl`, or all. */
+  function daChiuderePrima(dopoIl) {
+    const dosi = selectDosiDaChiudere(state, editingId, { dopoIl }, adesso.date);
+    const quando = (elenco) => elenco.map((d) => quandoDose(d, oggi));
+    return testiDaChiuderePrima(
+      { nonRegistrate: quando(dosi.nonRegistrate), daChiarire: quando(dosi.daChiarire) }, dopoIl === undefined
+    ).map((testo) => <p key={testo} className="mt-4 font-semibold">{testo}</p>);
+  }
 
   const { containerRef, modalProps } = useModalA11y({
     isOpen: true,
@@ -1746,6 +1705,16 @@ function FarmacoDrawer({
             ×
           </button>
         </header>
+
+        {/* SENTINEL_FO_INCERTI_IN_CIMA -- decision 1 of the evening of 2026-12-31: whoever
+            has this form open does not see the list, and would add the same farmaco again. */}
+        {mode === 'create' && (
+          <SalvataggiIncerti
+            righe={incerti.filter((r) => r !== suo)}
+            onLetto={(codice) => actions.hoLettoSalvataggio(codice)}
+            theme={t}
+          />
+        )}
 
         {/* --- Sezione 1: Anagrafica ---------------------------- */}
         <SectionHeading theme={t}>Anagrafica</SectionHeading>
@@ -1994,147 +1963,21 @@ function FarmacoDrawer({
             )}
 
             {wizard && (
-              <div
-                data-testid="occorrenze-wizard"
-                role="group"
-                aria-label="Compilazione guidata"
-                className="rounded-md border p-4 flex flex-col gap-4"
-                style={{ background: t.modalBg, borderColor: t.textPrimary }}
-              >
-                {wizard.step === 'data' && (
-                  <>
-                    <p className="text-base font-semibold" style={{ color: t.textPrimary }}>
-                      In quale giorno lo prende?
-                    </p>
-                    <input
-                      type="date"
-                      aria-label="Giorno"
-                      value={wizard.data}
-                      onChange={(e) => wizardPatch({ data: e.target.value })}
-                      className="rounded px-3 py-2.5 border text-base min-h-[44px]"
-                      style={{ background: t.modalBg, color: t.textPrimary, borderColor: t.tapBd }}
-                    />
-                    <div className="flex justify-between gap-2">
-                      <button type="button" onClick={wizardCancel}
-                        className="text-sm px-3 py-2 rounded-md min-h-[44px]"
-                        style={{ color: t.textSecondary }}>
-                        Annulla
-                      </button>
-                      <button type="button" onClick={wizardGoNext} disabled={!wizard.data}
-                        className="text-base font-semibold px-4 py-2 rounded-md border min-h-[44px]"
-                        style={{ background: t.textPrimary, color: t.modalBg, borderColor: t.textPrimary, opacity: wizard.data ? 1 : 0.5 }}>
-                        Avanti
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {wizard.step === 'quante' && (
-                  <>
-                    <p className="text-base font-semibold" style={{ color: t.textPrimary }}>
-                      Quante volte lo prende quel giorno?
-                    </p>
-                    <div className="flex items-center gap-4">
-                      <button type="button" aria-label="Diminuisci"
-                        onClick={() => wizardPatch({ k: Math.max(1, wizard.k - 1) })}
-                        className="flex items-center justify-center min-h-[44px] min-w-[44px] text-xl rounded-md border"
-                        style={{ background: t.modalBg, color: t.textPrimary, borderColor: t.tapBd }}>
-                        -
-                      </button>
-                      <span data-testid="wizard-k-value" className="text-xl font-semibold tabular-nums"
-                        style={{ color: t.textPrimary }}>
-                        {wizard.k}
-                      </span>
-                      <button type="button" aria-label="Aumenta"
-                        onClick={() => wizardPatch({ k: wizard.k + 1 })}
-                        className="flex items-center justify-center min-h-[44px] min-w-[44px] text-xl rounded-md border"
-                        style={{ background: t.modalBg, color: t.textPrimary, borderColor: t.tapBd }}>
-                        +
-                      </button>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <button type="button" onClick={wizardGoBack}
-                        className="text-sm px-3 py-2 rounded-md min-h-[44px]"
-                        style={{ color: t.textSecondary }}>
-                        Indietro
-                      </button>
-                      <button type="button" onClick={wizardGoNext}
-                        className="text-base font-semibold px-4 py-2 rounded-md border min-h-[44px]"
-                        style={{ background: t.textPrimary, color: t.modalBg, borderColor: t.textPrimary }}>
-                        Avanti
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {wizard.step === 'orari' && (
-                  <>
-                    <p className="text-base font-semibold" style={{ color: t.textPrimary }}>
-                      A che ora? (orario {wizard.oraIdx + 1} di {wizard.k})
-                    </p>
-                    <input
-                      type="time"
-                      aria-label="Orario"
-                      value={wizard.orari[wizard.oraIdx] || ''}
-                      onChange={(e) => wizardSetOra(e.target.value)}
-                      className="rounded px-3 py-2.5 border text-base min-h-[44px] tabular-nums"
-                      style={{ background: t.modalBg, color: t.textPrimary, borderColor: t.tapBd }}
-                    />
-                    <div className="flex justify-between gap-2">
-                      <button type="button" onClick={wizardGoBack}
-                        className="text-sm px-3 py-2 rounded-md min-h-[44px]"
-                        style={{ color: t.textSecondary }}>
-                        Indietro
-                      </button>
-                      <button type="button" onClick={wizardGoNext} disabled={!wizard.orari[wizard.oraIdx]}
-                        className="text-base font-semibold px-4 py-2 rounded-md border min-h-[44px]"
-                        style={{ background: t.textPrimary, color: t.modalBg, borderColor: t.textPrimary, opacity: wizard.orari[wizard.oraIdx] ? 1 : 0.5 }}>
-                        Avanti
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {wizard.step === 'riepilogo' && (
-                  <>
-                    <p className="text-base font-semibold" style={{ color: t.textPrimary }}>
-                      Il {formatDataHeader(wizard.data)}: {wizard.orari.filter((o) => o).join(', ')}. Va bene?
-                    </p>
-                    <div className="flex justify-between gap-2">
-                      <button type="button" onClick={wizardGoBack}
-                        className="text-sm px-3 py-2 rounded-md min-h-[44px]"
-                        style={{ color: t.textSecondary }}>
-                        Correggi
-                      </button>
-                      <button type="button" onClick={wizardConfirmDay}
-                        className="text-base font-semibold px-4 py-2 rounded-md border min-h-[44px]"
-                        style={{ background: t.textPrimary, color: t.modalBg, borderColor: t.textPrimary }}>
-                        Va bene
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {wizard.step === 'altra' && (
-                  <>
-                    <p className="text-base font-semibold" style={{ color: t.textPrimary }}>
-                      Aggiungere un altro giorno?
-                    </p>
-                    <div className="flex justify-between gap-2">
-                      <button type="button" onClick={wizardFinish}
-                        className="text-base font-semibold px-4 py-2 rounded-md border min-h-[44px]"
-                        style={{ background: t.modalBg, color: t.textPrimary, borderColor: t.tapBd }}>
-                        No, ho finito
-                      </button>
-                      <button type="button" onClick={wizardAnotherDay}
-                        className="text-base font-semibold px-4 py-2 rounded-md border min-h-[44px]"
-                        style={{ background: t.textPrimary, color: t.modalBg, borderColor: t.textPrimary }}>
-                        Si, aggiungi
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <GuidaDate
+                guida={wizard}
+                riepilogo={wizard.step === 'riepilogo'
+                  ? testoRiepilogoGiorno(giornoEsteso(wizard.data, oggi), wizard.orari.filter(Boolean))
+                  : null}
+                onPatch={wizardPatch}
+                onOra={wizardSetOra}
+                onAvanti={wizardGoNext}
+                onIndietro={wizardGoBack}
+                onAnnulla={wizardCancel}
+                onVaBene={wizardConfirmDay}
+                onAltroGiorno={wizardStart}
+                onFine={wizardCancel}
+                theme={t}
+              />
             )}
 
             <div className="flex flex-col gap-2">
@@ -2212,9 +2055,9 @@ function FarmacoDrawer({
               </p>
             )}
 
-            {fissoDateDerived.distinctDates > OCCORRENZE_MAX_DATES && (
+            {fissoDateDerived.distinctDates > DATE_MAX && (
               <p className="text-xs" role="status" style={{ color: t.red }}>
-                Troppe date: massimo {OCCORRENZE_MAX_DATES}.
+                Troppe date: massimo {DATE_MAX}.
               </p>
             )}
 
@@ -2257,7 +2100,7 @@ function FarmacoDrawer({
               id="farmaco-dosi-giornaliere"
               type="number"
               value={form.dosi_giornaliere}
-              onChange={(e) => updateField('dosi_giornaliere', e.target.value)}
+              onChange={(e) => updateDosi(e.target.value)}
               data-testid="farmaco-dosi-giornaliere-input"
               className="rounded px-3 py-2 border"
               style={{
@@ -2323,7 +2166,7 @@ function FarmacoDrawer({
         {removedOrari.length > 0 && (
           <div
             role="status"
-            className="text-xs rounded p-2 flex items-center justify-between gap-2"
+            className="text-base rounded pl-3 pr-1 flex items-center justify-between gap-4"
             style={{
               background: `${t.orange}22`,
               color: t.textPrimary,
@@ -2338,8 +2181,8 @@ function FarmacoDrawer({
             <button
               type="button"
               onClick={undoTrim}
-              className="underline text-xs font-medium"
-              style={{ color: t.orange, background: 'transparent' }}
+              className="underline font-semibold px-3"
+              style={{ minHeight: 48, color: t.textPrimary, background: 'transparent' }}
             >
               Ripristina
             </button>
@@ -2403,7 +2246,7 @@ function FarmacoDrawer({
           type="date"
           theme={t}
           warning={
-            !dataInizioValid && form.data_inizio !== ''
+            mode === 'create' && form.data_inizio !== '' && form.data_inizio < oggi
               ? 'La data inizio non può essere nel passato'
               : null
           }
@@ -2434,16 +2277,14 @@ function FarmacoDrawer({
 
         {/* P14 par.22.198-ter (D4): avviso non bloccante dosi gia' trascorse.
             SENTINEL_PAR_22_198_TER_P14_UI */}
-        {pastDosesToday > 0 && (
+        {inizioIndietro && (
           <p
-            className="text-xs"
+            className="text-base"
             role="status"
             data-testid="farmaco-past-doses-warning"
-            style={{ color: t.orange }}
+            style={{ color: t.textPrimary }}
           >
-            {pastDosesToday === 1
-              ? '1 dose di oggi è già passata: nella vista Oggi comparirà come in ritardo.'
-              : `${pastDosesToday} dosi di oggi sono già passate: nella vista Oggi compariranno come in ritardo.`}
+            {INIZIO_INDIETRO}
           </p>
         )}
 
@@ -2466,11 +2307,11 @@ function FarmacoDrawer({
           </button>
         )}
 
-        {/* SENTINEL_FO_PIEDE_FERMO -- from the first "Salva" that is not confirmed the
-            notice and the two buttons stay at the bottom edge of the form, whatever
-            the scroll: the notice pushed them below the screen (Roberto,
-            2026-12-31). Sticky holds only in a direct child of the box that scrolls,
-            so "Elimina" is out of here and keeps its place, 16 px above.
+        {/* SENTINEL_FO_PIEDE_FERMO -- from the first thing the form has to say -- why "Salva"
+            is off, a date that will not be in Oggi, a "Salva" not confirmed -- that text
+            and the two buttons stay at the bottom edge of the form, whatever the scroll
+            (Roberto, 2026-12-31). Sticky holds only in a direct child of the box that
+            scrolls, so "Elimina" is out of here and keeps its place, 16 px above.
             The shadow is the 2rem of padding under it: on the iPhone a sticky box
             stops at the padding and not at the edge, and the text of the form was
             seen going by in the strip that is left (B26, Changelog Fase 3). */}
@@ -2485,13 +2326,29 @@ function FarmacoDrawer({
           } : undefined}
         >
           {avvisoSalva && <AvvisoEsito testo={avvisoSalva} theme={t} />}
-          {!allRequiredFilled && (
-            <p
-              className="text-xs text-center opacity-70"
+          {mancanti.length > 0 && (
+            <div
               role="status"
-              style={{ color: t.textPrimary }}
+              className="rounded-xl px-4 py-3 flex flex-col gap-3"
+              style={{
+                maxHeight: '40vh', overflowY: 'auto', fontSize: 16, lineHeight: 1.4,
+                background: t.amberBg, color: t.amberTx, border: `1px solid ${t.amberTx}`,
+              }}
             >
-              Compila i campi obbligatori (<span aria-hidden="true" className="text-red-500">*</span>)
+              {mancanti.map((d) => (
+                <p key={`${d.giorno} ${d.ora}`}>{testoDataMancante(fattiDataMancante(d, oggi))}</p>
+              ))}
+            </div>
+          )}
+          {motivo !== null && (
+            <p
+              className="text-center"
+              role="status"
+              style={{ fontSize: 16, lineHeight: 1.4, color: t.textPrimary }}
+            >
+              {testoMotivoSalva(fattiMotivoSalva(motivo, oggi)) ?? (
+                <>Compila i campi obbligatori (<span aria-hidden="true" className="text-red-500">*</span>)</>
+              )}
             </p>
           )}
           <div className="flex gap-4">
@@ -2550,15 +2407,14 @@ function FarmacoDrawer({
       <ConfirmModal
         open={dataFineConfirmOpen}
         triggerRef={salvaTriggerRef}
-        title="Data fine nel passato"
-        body={
-          <p>
-            Impostando la data fine a{' '}
-            <strong>{dataFinePendingPayload?.farmacoData?.data_fine ?? ''}</strong>,
-            le dosi successive a quella data scompariranno dalla vista Oggi.
-            I log storici saranno preservati.
-          </p>
-        }
+        title={FINE_PASSATA_TITOLO}
+        body={dataFinePendingPayload && (
+          <>
+            <p>{testoFinePassata(giornoEsteso(dataFinePendingPayload.farmacoData.data_fine, oggi))}</p>
+            {daChiuderePrima(dataFinePendingPayload.farmacoData.data_fine)}
+          </>
+        )}
+        grande
         confirmLabel="Conferma"
         cancelLabel="Annulla"
         onConfirm={confirmDataFine}
@@ -2573,11 +2429,9 @@ function FarmacoDrawer({
         body={
           <>
             <p>
-              Sei sicuro di voler eliminare{' '}
-              <strong>{initial.nome || 'questo farmaco'}</strong>?
-              Le eventuali dosi già registrate oggi scompariranno dalla vista Oggi;
-              il log storico sarà preservato per consultazione futura.
+              Vuoi eliminare <strong>{initial.nome || 'questo farmaco'}</strong>? {ELIMINA_CHE_COSA}
             </p>
+            {deleteConfirmOpen && daChiuderePrima()}
             {avvisoElimina && <div className="mt-4"><AvvisoEsito testo={avvisoElimina} theme={t} /></div>}
           </>
         }

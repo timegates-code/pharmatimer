@@ -723,10 +723,30 @@ function motivoDelMini(motivo) {
 }
 
 /**
+ * Why a change of hours, or of profile, did not leave: what to do, with the button
+ * of the form. SENTINEL_FO_NON_PARTITO
+ */
+const NON_PARTITO = Object.freeze({
+  memoria: "Il telefono non riesce a ricordare gli orari di oggi. Libera un po' di spazio, poi tocca di nuovo ",
+  calcolo: "L'app non riesce a calcolare gli orari di oggi con questi dati: controlla le ore e i giorni, poi tocca di nuovo ",
+  telefono: "Il telefono non riesce a scrivere i dati. Libera un po' di spazio, poi tocca di nuovo ",
+});
+
+/** What the form of a profile says when "Attiva", or "Salva", did not go through. */
+export function testoProfiloNonRiuscito({ azione, causa } = {}) {
+  const fatto = azione === 'Attiva' ? 'Non attivato.' : 'Non salvato.';
+  return `${fatto} ${NON_PARTITO[causa] ?? NON_PARTITO.telefono}${azione}.`;
+}
+
+/**
  * What the form says after a "Salva" that is not confirmed.
  * @param {{esito?: string, causa?: string|null, motivo?: string|null}} fatti
  */
 export function testoSalvaNonRiuscito({ esito, causa, motivo } = {}) {
+  // This "Salva" did not leave; an earlier one of the same form may be written.
+  if (causa === 'memoria' || causa === 'calcolo') {
+    return `${esito === 'non_si_sa' ? '' : 'Non salvato. '}${NON_PARTITO[causa]}Salva.`;
+  }
   if (esito === 'non_si_sa' && causa === 'offline') return NON_SI_SA_E_SENZA_RETE;
   if (esito === 'non_si_sa') return NON_SI_SA_SALVATO;
   if (esito === 'orari_non_confermati') return ORARI_NON_CONFERMATI;
@@ -742,6 +762,126 @@ export function testoSalvaNonRiuscito({ esito, causa, motivo } = {}) {
       : 'Non salvato. Il Mini non ha accettato i dati.';
   }
   return "Non salvato. Il telefono non riesce a scrivere i dati. Libera un po' di spazio, poi tocca di nuovo Salva.";
+}
+
+/* ------------------------------------------------------------
+ * The form of a farmaco -- cause 14, decisions 4, 5, 6 and 8 of 2026-12-31, the texts
+ * of F1 section 5. SENTINEL_FO_TESTI_SCHEDA
+ * ------------------------------------------------------------ */
+
+/** 'a', 'a e b', 'a, b e c'. */
+function elenca(cose) {
+  return cose.length < 2 ? String(cose[0] ?? '') : `${cose.slice(0, -1).join(', ')} e ${cose.at(-1)}`;
+}
+
+const MOTIVI_SALVA = Object.freeze({
+  quante_dosi: () => 'Scrivi quante dosi al giorno: un numero intero, da 1 in su.',
+  ora_manca: ({ dosi }) => (
+    dosi.length === 1 ? `Manca l'ora della dose ${dosi[0]}.` : `Manca l'ora delle dosi ${elenca(dosi)}.`
+  ),
+  scarto_manca: ({ dosi }) => `Dose ${dosi[0]}: in \u00abOffset (min)\u00bb scrivi i minuti, oppure 0.`,
+  stessa_ora: ({ dosi, ora }) => (
+    `Le dosi ${elenca(dosi)} sono alla stessa ora, le ${ora}: cambiane ${dosi.length === 2 ? 'una' : dosi.length - 1}.`
+  ),
+  inizio_manca: () => "Manca la data d'inizio.",
+  inizio_passato: ({ il }) => `L'inizio \u00e8 ${il}, che \u00e8 gi\u00e0 passato: scegli un altro giorno.`,
+  fine_prima: () => "La data di fine viene prima dell'inizio: cambiane una.",
+  intervallo_ore: () => 'Scegli ogni quante ore va preso.',
+  intervallo_giorni: () => 'Scrivi ogni quanti giorni va preso: un numero da 2 a 41.',
+  minimo: () => "Il limite minimo deve essere pi\u00f9 corto dell'intervallo.",
+  // The form has an "Annulla" of its own right under this line.
+  guida: () => "Stai aggiungendo un giorno: tocca \u00abVa bene\u00bb per metterlo nell'elenco, o \u00abAnnulla\u00bb nella guida.",
+  date_nessuna: () => 'Scegli almeno un giorno, con la sua ora.',
+  riga_vuota: () => "C'\u00e8 una riga senza giorno e senza ora: completala, o toglila.",
+  data_senza_ora: ({ del }) => `Manca l'ora ${del}.`,
+  ora_senza_data: ({ ora }) => `Manca il giorno della dose delle ${ora}.`,
+  data_doppia: ({ il, ora }) => `${maiuscola(il)} la dose delle ${ora} c'\u00e8 due volte: togline una.`,
+  data_passata: ({ il }) => `${maiuscola(il)} \u00e8 gi\u00e0 passato: scegli un altro giorno.`,
+  troppe_date: () => 'I giorni sono pi\u00f9 di 30: togline qualcuno.',
+});
+
+const maiuscola = (testo) => `${testo[0].toUpperCase()}${testo.slice(1)}`;
+
+/**
+ * Why "Salva" is off (utils/uiState.js fattiMotivoSalva). Null for the fields with the
+ * asterisk: the form writes that line itself, with the asterisk in its color.
+ */
+export function testoMotivoSalva(fatti) {
+  return MOTIVI_SALVA[fatti.tipo]?.(fatti) ?? null;
+}
+
+/** The day the guide is about to put in the list. `il`: 'il 13 gennaio'. */
+export function testoRiepilogoGiorno(il, ore) {
+  return `${maiuscola(il)}: ${ore.join(', ')}. Va bene?`;
+}
+
+const STATO_ALTRA = Object.freeze({
+  presa: 'gi\u00e0 registrata',
+  saltata: 'segnata saltata',
+  sospesa: 'segnata sospesa',
+  da_chiarire: 'che ha una registrazione da chiarire',
+});
+
+/**
+ * A specific date that will not be in Oggi once saved, said before (choice 4 A and point
+ * f of the answer to F1). To have both, the other date goes back in the list: always
+ * enough, since 2027-01-01.
+ * @param {{delGiorno: string, ora: string, perche: 'passata'|'vicina'|'stessa', vicina: string|null,
+ *   altra: {delGiorno: string, ora: string, stessoGiorno: boolean, stato: string|null}|null}} f
+ *   (utils/uiState.js fattiDataMancante)
+ */
+export function testoDataMancante({ delGiorno, ora, perche, vicina, altra }) {
+  const testa = `La dose ${delGiorno} delle ${ora} non comparir\u00e0:`;
+  if (perche !== 'stessa') {
+    const motivo = perche === 'vicina' ? `\u00e8 troppo vicina a quella delle ${vicina}` : 'la sua ora \u00e8 gi\u00e0 passata';
+    return `${testa} ${motivo}.${altra ? ` Resta quella ${altra.delGiorno} delle ${altra.ora}.` : ''}`;
+  }
+  const stessa = `${testa} \u00e8 la stessa di quella ${altra.delGiorno} delle ${altra.ora}, ${STATO_ALTRA[altra.stato] ?? 'gi\u00e0 passata'}.`;
+  const lei = `quella ${altra.stessoGiorno ? '' : `${altra.delGiorno} `}delle ${altra.ora}`;
+  return `${stessa} Se invece \u00e8 un'altra dose, rimetti nell'elenco anche ${lei}.`;
+}
+
+/** Under the start of a therapy moved back (1c). */
+export const INIZIO_INDIETRO = 'Le dosi gi\u00e0 passate non compaiono: si parte dalla prossima.';
+
+/** How the last "Salva" of a form still open ended, once the list has said it. */
+export function testoSuoEsito(record) {
+  return record?.stato === 'da_rifare'
+    ? 'Non \u00e8 stato salvato. I dati sono ancora qui: tocca di nuovo Salva.'
+    : testoSalvataggioIncerto(record);
+}
+
+/** After the name of the farmaco, in the window of "Elimina". */
+export const ELIMINA_CHE_COSA = 'Le sue dosi spariscono da Oggi. Quello che hai registrato resta sul Mini.';
+export const FINE_PASSATA_TITOLO = 'Data di fine gi\u00e0 passata';
+/** The window of an end date already past. `il`: 'il 30 dicembre'. */
+export function testoFinePassata(il) {
+  return `La terapia finisce ${il}, che \u00e8 gi\u00e0 passato. Le dosi dei giorni dopo spariscono da Oggi. Quello che hai registrato resta sul Mini.`;
+}
+
+/**
+ * What a window that makes doses go away says of the ones not registered (decision 8)
+ * and of the prese still open (point i of the answer to F1).
+ * @param {{nonRegistrate: Array<{il: string, del: string}>, daChiarire: Array<{il: string, del: string}>}} dosi
+ *   (utils/uiState.js quandoDose)
+ * @param {boolean} elimina after "Elimina" the Mini takes nothing more of this farmaco
+ * @returns {string[]}
+ */
+export function testiDaChiuderePrima({ nonRegistrate, daChiarire }, elimina) {
+  const righe = [];
+  if (nonRegistrate.length === 1) {
+    righe.push(`La dose ${nonRegistrate[0].del} non \u00e8 registrata. Se l'hai presa, registrala prima.`);
+  } else if (nonRegistrate.length > 1) {
+    righe.push(`Non sono registrate: ${elenca(nonRegistrate.map((d) => d.il))}. Se le hai prese, registrale prima.`);
+  }
+  const quali = elenca(daChiarire.map((d) => d.del));
+  const dopo = (la) => (elimina ? ` Dopo \u00abElimina\u00bb il Mini non ${la} accetta pi\u00f9.` : '');
+  if (daChiarire.length === 1) {
+    righe.push(`La presa ${quali} \u00e8 ancora da chiarire: chiudila prima, in Oggi.${dopo('la')}`);
+  } else if (daChiarire.length > 1) {
+    righe.push(`Le prese ${quali} sono ancora da chiarire: chiudile prima, in Oggi.${dopo('le')}`);
+  }
+  return righe;
 }
 
 /**
@@ -784,6 +924,60 @@ export function testoSalvataggioIncerto(r) {
   }
   if (r.stato === 'assente') {
     return `${r.nome} non \u00e8 pi\u00f9 nell'elenco: le modifiche non sono state salvate.`;
+  }
+  return null;
+}
+
+/* ============================================================
+ * Cambiare orari o profilo -- cause 7, decision 7 of 2026-12-31, the texts of F1
+ * section 5; decision 2 of the same evening for "Attiva".
+ * SENTINEL_FO_TESTI_CAMBIO
+ * ------------------------------------------------------------
+ * The sheet says only what of today does not follow the new hours: what stays, what
+ * is not there, and from when the new hour is worth. The caller resolves the days
+ * (utils/uiState.js fattiRigaCambio).
+ * ============================================================ */
+
+export const ORARI_DI_OGGI_TITOLO = 'Gli orari di oggi';
+export const ORARI_DI_OGGI_CHIUDI = 'Ho capito';
+
+export const ATTIVA_AZIONE = 'Attiva';
+export const ATTIVA_IN_CORSO = 'Attivo...';
+/** Under "Attiva", off, in the form of a profile with changes not saved. */
+export const ATTIVA_PRIMA_SALVA = 'Hai cambiato questo profilo. Prima tocca Salva, poi attivalo.';
+
+const REGISTRATA = Object.freeze({
+  saltata: '\u00e8 saltata',
+  sospesa: '\u00e8 sospesa',
+  da_chiarire: 'ha una registrazione da chiarire',
+});
+
+/**
+ * One line of the sheet. TOTAL: null for a line it does not know.
+ * @param {{tipo: string, ora: string|null, oggi: boolean, delGiorno: string|null, stato: string|null,
+ *          presaAlle: string|null, nuovaOra: string|null, nuovoGiorno: string|null, manca: boolean,
+ *          perche: string|null, vicinaOra: string|null, dal: string|null}} f
+ *   `nuovoGiorno` only when it is not the day of the dose; `dal` as 'da domani'
+ */
+export function testoRigaCambio(f) {
+  const poi = f.dal ? ` D${f.dal.slice(1)} alle ${f.nuovaOra}.` : '';
+  const nessunAltra = `${f.nuovoGiorno ? `${f.nuovoGiorno} ` : ''}alle ${f.nuovaOra} non ce n'\u00e8 un'altra.${poi}`;
+  if (f.tipo === 'resta') {
+    if (!f.oggi) return `Quella ${f.delGiorno} resta alle ${f.ora}: ${nessunAltra}`;
+    // With a day when the new hour begins, it is that sentence that says it.
+    return f.manca && !f.dal ? `Oggi resta alle ${f.ora}: ${nessunAltra}` : `Oggi resta alle ${f.ora}.${poi}`;
+  }
+  if (f.tipo === 'registrata') {
+    return REGISTRATA[f.stato]
+      ? `Quella ${f.delGiorno} delle ${f.ora} ${REGISTRATA[f.stato]}: ${nessunAltra}`
+      : `Quella ${f.delGiorno} \u00e8 registrata alle ${f.presaAlle ?? f.ora}: ${nessunAltra}`;
+  }
+  if (f.tipo === 'tolta') return `Quella ${f.delGiorno} delle ${f.ora} non \u00e8 registrata: \u00e8 in \u00abDa registrare\u00bb.`;
+  if (f.tipo === 'aggiunta') {
+    const perche = f.perche === 'passata' ? 'la sua ora \u00e8 gi\u00e0 passata' : `\u00e8 troppo vicina a quella delle ${f.vicinaOra}`;
+    return f.dal
+      ? `Quella delle ${f.nuovaOra} comincia ${f.dal.slice(3)}: oggi ${perche}.`
+      : `Quella delle ${f.nuovaOra} oggi non c'\u00e8: ${perche}.`;
   }
   return null;
 }

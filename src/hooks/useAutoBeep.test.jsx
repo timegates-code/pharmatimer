@@ -53,6 +53,19 @@ describe('useAutoBeep', () => {
     expect(result.current.has('e1')).toBe(true);
   });
 
+  it('una dose tolta dagli orari non suona: si puo solo registrare', () => {
+    const beep = vi.fn();
+    const entry = mkEntry({ ora_prevista: '10:01', tolta: true });
+    const { rerender } = renderHook(
+      ({ entries, now, play }) => useAutoBeep(entries, now, play),
+      { initialProps: { entries: [entry], now: mkNow(600), play: beep } }
+    );
+    act(() => {
+      rerender({ entries: [entry], now: mkNow(601), play: beep });
+    });
+    expect(beep).not.toHaveBeenCalled();
+  });
+
   it('does not re-fire beep for a key that has already crossed once', () => {
     const beep = vi.fn();
     const entry = mkEntry({ ora_prevista: '10:01' });

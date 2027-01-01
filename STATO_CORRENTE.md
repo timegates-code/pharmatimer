@@ -3,11 +3,11 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- pt-difetti2, farmaci e orari, prima parte
-2026-12-31: della voce 14 la causa 4 e il doppio tocco; niente deploy, sul Mini
-resta `d1506fe`. Piano, decisioni e fermate: `~/pt-uscite/pt-f1-difetti2.md` e
-`pt-fermata-difetti2.md`. Prossimo scope: il resto della voce 14, da
-`pt-chiusura-difetti2.md`.
+## Ultima sessione -- pt-difetti2b e pt-difetti2c, la fine di farmaci e orari
+2027-01-01, un commit: chiusa la voce 14, con le cause 7 e 14, le decisioni 8 e
+9 e le correzioni dopo le prove in un browser. Niente deploy: sul Mini resta
+`d1506fe`. Prossimo scope: la voce 15. Piano, fermate e chiusure in
+`~/pt-uscite/`: `pt-f1-difetti2.md`, `pt-{fermata,chiusura}-difetti2{b,c}.md`.
 
 ## In esercizio
 - 28/12, 21:55: `d1506fe`, bundle `index-B6Jklqbw`. Ritorno, se servisse:
@@ -22,29 +22,30 @@ resta `d1506fe`. Piano, decisioni e fermate: `~/pt-uscite/pt-f1-difetti2.md` e
   `predeploy-formato-20261107`, `predeploy-minimo-20261113`.
 
 ## Coda di rimedio
-Si esegue, non si rimisura. Ordinata per rischio clinico. Le 14-17, prima delle
+Si esegue, non si rimisura. Ordinata per rischio clinico. Le 15-17, prima delle
 prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
 2. [aperta] **Ricalcolo D+1 rifiutato: il riallineamento riporta la D+1
    all'ora prevista, sotto il minimo** (M1). Sonda del 2026-09-29: 390 minuti
    reali dalla presa contro 450, e col canale anche ad app chiusa. Oggi
    irraggiungibile: **va chiuso prima che entri un farmaco a intervallo con
    un minimo.** Rimedio non deciso; la sonda diventa un pin, rosso prima.
-14. [aperta] **Farmaci e orari**: cause 7 e 14, decisioni 8 e 9 del 31/12.
 15. [aperta] **Quello che si vede e vero**: cause 5, 6 e 10.
 16. [aperta] **Il calcolo delle ore**: cause 8, 9, 15, 16, 17 e resto della 1.
     Prima del primo farmaco a intervallo: fino ad allora nessuno vero.
 17. [aperta] **Telefono e Mini**: cause 12 e 13.
-9. [aperta] **La dose che varia** (decisione 24 del 26/12): farmaci come il
-   Cumadin cambiano dose per la dieta o per il medico. L'app mostra la dose da
-   prendere e la cambia con una funzione semplice; il cambio vale dalla presa
-   in corso, compresa, in avanti, che si registra con la dose indicata, e le
-   precedenti restano com'erano; ogni cambio va in un log. Sessione sua, dopo
-   D1, prima di S3 e delle prese vere; posto deciso dalla consulenza su delega.
+9. [aperta] **La dose che varia, col calendario** (26/12 e 31/12). Il caso: una
+   valvola cardiaca meccanica e il Coumadin, che fino ad allora non va nell'app.
+   Si scrive uno schema della settimana, in compresse e frazioni, che si ripete
+   fino alla data del controllo. Ogni giorno l'app mostra la sua dose, o dice
+   che non ce n'e, e non deve sembrare dimenticata. Finito lo schema non ripete
+   l'ultima: chiede la dose, e ricorda di compilarlo presto. Un cambio vale
+   dalla presa in corso in avanti, e va in un log. Prima di Pushover e delle
+   prese vere. Tutto in `~/pt-uscite/pt-requisito-dose-calendario-20261231.md`.
 10. [aperta] **n provvisorio: 60 minuti, uno per tutti i farmaci** (decisione
     15, `N_DA_REGISTRARE_MIN`). Prima delle prese vere lo sostituisce quello
     del medico o del farmacista, farmaco per farmaco.
-11. [aperta] **Prima delle prese vere** (decisione 6 del 27/12): i punti 2, 3,
-    5 e 9 di `~/pt-uscite/pt-riepilogo-s2b.md` sez. 3, l'1 e chiuso il 30/12;
+11. [aperta] **Prima delle prese vere** (decisione 6 del 27/12): i punti 2, 5
+    e 9 di `~/pt-uscite/pt-riepilogo-s2b.md` sez. 3 (chiusi l'1 e il 3);
     e "Da registrare" divisa per giorno, col giorno fermo in alto e nel foglio
     "Registra" (punto 6, 28/12): fino ad allora li niente prese vere.
 12. [aperta] **La UI si ridefinisce dai requisiti gia scritti per anziani e
@@ -59,8 +60,8 @@ prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
 5. [aperta] **`deploy-mini.sh` non fotografa il bundle** prima del
    `rsync --delete`: lo si fa a mano e deve farlo lo script. Riconferma del
    2026-10-04: il client `80cf0f2` schierato il 03/09 senza foto ne verbale.
-6. [aperta] **Il meccanismo delle orfane** (M3). Il cambio di profilo cancella
-   le ricalcolate solo in locale e lo specchio le rimette; la giunzione
+6. [aperta] **Il meccanismo delle orfane** (M3). Dal 31/12 il cambio di profilo
+   non cancella piu niente in locale; fra registro e orari la giunzione
    `(farmaco_id, dose_numero)` non e una FK. Rimedio non deciso.
 
 ### Rilievi chiusi, e cio che resta aperto sotto di loro
@@ -72,8 +73,8 @@ prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
   nomina sedi diverse da quelle della propria sorgente. Rilievo di MISURA.
 
 ### Minori, aperti e non urgenti
-- [aperta] **Il gate vicino al suo limite** (dec. 4 del 14/11): Studio 661 s il
-  31/12 su 1200 di un comando; in CI 60 min, mutazioni 551-901 s il 26/12.
+- [aperta] **Il gate vicino al suo limite** (dec. 4 del 14/11): Studio 793 s
+  l'1/1 su 1200 di un comando; in CI 60 min, mutazioni 551-901 s il 26/12.
 - [aperta] `/api/health` dice `"version":"0.1.0"` a `0.7.7`: cablato nel router.
 - [aperta] Tre riaperture della PWA non hanno raggiunto il Mini, la quarta si.
   Se ricapita: `api.out.log` e un curl dallo Studio.
@@ -131,11 +132,11 @@ prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
 13. [aperta] **Testo verso terzi**, solo per C: nome del farmaco sui server di
     Pushover o testo neutro.
 20. [aperta] **Posologia variabile nel tempo per uno stesso farmaco --
-    vitamina D.** `orari_base` non ha validita nel tempo: cambiare ora, righe
-    o `intervallo_ore` riscrive il passato nella vista (D1-D3, M3); il
-    workaround D4 non e normato ed e unidirezionale. Tenere Spec 10.4 o
-    ridefinirla; normare D4 o no. Da riaprire PRIMA del primo cambio.
-    Rilievo 10 di S2b: l'orario aggiunto tardi crea dosi passate mai prescritte.
+    vitamina D.** `orari_base` non ha validita nel tempo. Dal 31/12 un cambio
+    non riscrive piu le dosi di ieri e di oggi e non ne crea di passate (rilievo
+    10 di S2b); resta la storia piu vecchia (D1-D3, M3). Il workaround D4 non e
+    normato ed e unidirezionale. Tenere Spec 10.4 o ridefinirla; normare D4 o
+    no. Da riaprire PRIMA del primo cambio.
 23. [aperta] **Keychain e file del token dell'utente 2.** La voce
     `pharmatimer-token-2` e stantia (`f33faf3ed991` contro `e93e6178dd6e` nel
     DB); il token vivo sta in `~/pt-token-utente2.txt` e in un appunto.

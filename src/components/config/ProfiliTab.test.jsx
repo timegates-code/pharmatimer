@@ -3,7 +3,7 @@
 // ============================================================
 
 import { describe, it, expect, vi } from 'vitest';
-import { screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../../test/renderHelpers.jsx';
 import ProfiliTab from './ProfiliTab.jsx';
@@ -123,6 +123,106 @@ describe('ProfiliTab — CP2 drawer form', () => {
     expect(
       within(drawer).getByText(/dopo la colazione/i)
     ).toBeInTheDocument();
+  });
+});
+
+// ============================================================
+// «Salva» e «Attiva»: F1 sezione 5 e misura a, e la decisione 2 della sera del
+// 31/12/2026. SENTINEL_FO_PIN_PROFILO
+// ============================================================
+
+describe('ProfiliTab — «Salva» e «Attiva»', () => {
+  const PRIMA_SALVA = 'Hai cambiato questo profilo. Prima tocca Salva, poi attivalo.';
+  const tasto = (nome) => within(screen.getByTestId('profilo-drawer')).getByRole('button', { name: nome });
+
+  async function apri(id, actions = {}) {
+    renderWithProvider(<ProfiliTab />, { stateOverrides: { profili: buildProfili() }, actions });
+    fireEvent.click(id === 'nuovo'
+      ? screen.getByRole('button', { name: /nuovo/i })
+      : within(screen.getByTestId(`profilo-card-${id}`)).getByRole('button'));
+    await screen.findByTestId('profilo-drawer');
+  }
+  const scrivi = (campo, valore) => fireEvent.change(screen.getByLabelText(campo), { target: { value: valore } });
+  function riempi() {
+    scrivi('Nome profilo', 'Vacanza');
+    ['Sveglia', 'Colazione', 'Pranzo', 'Cena', 'Sonno'].forEach((c, i) => scrivi(c, `${10 + i * 2}:00`));
+  }
+  /** Una risposta che arriva quando lo dice il test. */
+  function sospesa() {
+    let arriva;
+    const azione = vi.fn(() => new Promise((r) => { arriva = r; }));
+    return { azione, arriva: (r) => act(async () => { arriva(r); }) };
+  }
+
+  it('con modifiche non salvate «Attiva» e spento, e si legge perche; rimessa l ora di prima si riaccende', async () => {
+    // SENTINEL_FO_PIN_ATTIVA_PRIMA_SALVA
+    const attivaProfilo = vi.fn();
+    await apri(2, { attivaProfilo });
+    expect(tasto('Attiva')).toBeEnabled();
+    expect(screen.queryByText(PRIMA_SALVA)).toBeNull();
+    scrivi('Colazione', '11:00');
+    expect(tasto('Attiva')).toBeDisabled();
+    expect(tasto('Attiva')).toHaveAccessibleDescription(PRIMA_SALVA);
+    fireEvent.click(tasto('Attiva'));
+    expect(attivaProfilo).not.toHaveBeenCalled();
+    expect(tasto('Salva')).toBeEnabled();
+    scrivi('Colazione', '10:30');
+    expect(tasto('Attiva')).toBeEnabled();
+    expect(screen.queryByText(PRIMA_SALVA)).toBeNull();
+  });
+
+  it('due tocchi su «Salva» di un profilo nuovo fanno un profilo solo', async () => {
+    // SENTINEL_FO_PIN_UN_PROFILO_SOLO
+    const { azione, arriva } = sospesa();
+    await apri('nuovo', { addProfilo: azione });
+    riempi();
+    const salva = tasto('Salva');
+    fireEvent.click(salva);
+    fireEvent.click(salva);
+    expect(azione).toHaveBeenCalledTimes(1);
+    await arriva({ ok: true, id: 3 });
+    expect(screen.queryByTestId('profilo-drawer')).toBeNull();
+  });
+
+  it.each([
+    ['Salva', 'updateProfilo', 'Salvo...', () => scrivi('Colazione', '11:00')],
+    ['Attiva', 'attivaProfilo', 'Attivo...', () => {}],
+  ])('mentre lavora «%s» i tasti sono spenti, e la scheda non si chiude; poi si chiude', async (nome, thunk, inCorso, prima) => {
+    const { azione, arriva } = sospesa();
+    await apri(2, { [thunk]: azione });
+    prima();
+    fireEvent.click(tasto(nome));
+    expect(tasto(inCorso)).toBeDisabled();
+    within(screen.getByTestId('profilo-drawer')).getAllByRole('button').forEach((b) => expect(b).toBeDisabled());
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('profilo-drawer').parentElement);
+    expect(screen.getByTestId('profilo-drawer')).toBeInTheDocument();
+    await arriva({ ok: true });
+    expect(screen.queryByTestId('profilo-drawer')).toBeNull();
+  });
+
+  it.each([
+    ['Attiva', 'attivaProfilo', { ok: false, testo: 'Non attivato. Motivo.' }, 'Non attivato. Motivo.'],
+    ['Attiva', 'attivaProfilo', { ok: false }, /^Non attivato\. .* tocca di nuovo Attiva\.$/],
+    ['Salva', 'updateProfilo', { ok: false }, /^Non salvato\. .* tocca di nuovo Salva\.$/],
+  ])('se «%s» non riesce la scheda resta aperta, e lo dice finche non si cambia qualcosa', async (nome, thunk, esito, testo) => {
+    // SENTINEL_FO_PIN_PROFILO_NON_RIUSCITO
+    await apri(2, { [thunk]: vi.fn().mockResolvedValue(esito) });
+    if (nome === 'Salva') scrivi('Colazione', '11:00');
+    fireEvent.click(tasto(nome));
+    expect(await screen.findByRole('alert')).toHaveTextContent(testo);
+    expect(tasto(nome)).toBeEnabled();
+    scrivi('Cena', '21:00');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('i tasti sono alti 48 e distanti 16, col testo di 16', async () => {
+    await apri(2);
+    for (const nome of ['Annulla', 'Salva', 'Attiva', 'Elimina']) {
+      expect(tasto(nome).style).toMatchObject({ minHeight: '48px', fontSize: '16px' });
+    }
+    expect(tasto('Salva').closest('footer').style.gap).toBe('16px');
+    expect(tasto('Salva').parentElement.style.gap).toBe('16px');
   });
 });
 

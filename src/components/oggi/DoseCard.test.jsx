@@ -85,6 +85,29 @@ describe('DoseCard (read-only)', () => {
 // All queries scoped via within(container) — see header note.
 // ============================================================
 
+describe('DoseCard -- la scritta «Nª dose» e il posto nel giorno (scelta 5 A del 31/12/2026)', () => {
+  const [ENTRY] = buildTestPlan();
+  const scritta = (posto, farmaco = {}) => {
+    const { unmount } = renderWithProvider(
+      <DoseCard entry={{ ...ENTRY, farmaco: { ...ENTRY.farmaco, ...farmaco } }} state="in_attesa" posto={posto} />
+    );
+    const testo = document.body.textContent.match(/(\d+)ª dose/)?.[0] ?? null;
+    unmount();
+    return testo;
+  };
+
+  it('dice il posto per ora, e non il numero della riga; senza posto il numero', () => {
+    // SENTINEL_FO_PIN_POSTO_NEL_GIORNO
+    expect(scritta({ numero: 2, quante: 3 })).toBe('2ª dose');
+    expect(scritta(undefined)).toBe('1ª dose');
+  });
+
+  it('con una dose al giorno compare solo se quel giorno ce n e un altra', () => {
+    expect(scritta({ numero: 1, quante: 1 }, { dosi_giornaliere: 1 })).toBeNull();
+    expect(scritta({ numero: 1, quante: 2 }, { dosi_giornaliere: 1 })).toBe('1ª dose');
+  });
+});
+
 describe('DoseCard (interactive — Sessione 7b-2)', () => {
   const plan = buildTestPlan();
   // plan[0] = prevista (non-done)

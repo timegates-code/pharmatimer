@@ -69,6 +69,9 @@
  * @property {object[]} salvataggiIncerti  The saves of a farmaco whose outcome
  *   was not known, for the list of the farmaci (domain/salvataggio.js): each
  *   stays until the person has read how it ended.
+ * @property {Array<{farmacoId: number, nome: string, giorno: string, righe: object[]}>|null} avvisoOrari
+ *   After a change of hours or of profile, what of today does not follow the new
+ *   hours (domain/cambioOrario.js), until the person taps "Ho capito".
  */
 
 /** @type {AppState} */
@@ -109,6 +112,7 @@ export const initialState = {
   preseUscite: [],
   // SENTINEL_FO_SLICE
   salvataggiIncerti: [],
+  avvisoOrari: null,
   // The reminder channel ad app chiusa (client of branch A, step 2). `null`
   // until the first measure, like `coda`: in local mode it stays `null`,
   // because there the channel does not exist. `iscrizione` and
@@ -172,7 +176,7 @@ export function reducer(state, action) {
     }
 
     case 'APPLY_CAMBIO_PROFILO': {
-      const { profiloAttivo, profili, plan, lastBuiltForDay } = action.payload;
+      const { profiloAttivo, profili, plan, lastBuiltForDay, preseUscite } = action.payload;
       // Cambio profilo invalidates any open prompt.
       return {
         ...state,
@@ -180,6 +184,7 @@ export function reducer(state, action) {
         profili,
         plan,
         lastBuiltForDay,
+        preseUscite: preseUscite ?? state.preseUscite,
         prompt: null,
       };
     }
@@ -215,16 +220,11 @@ export function reducer(state, action) {
     // Full-list replacement pattern (template: SET_FARMACI/SET_ORARI).
     // SET_PROFILI is dispatched by add/update/delete thunks with the
     // post-mutation array; the list shape is small (2-3 profili) so
-    // the write amplification is negligible. SET_PROFILO_ATTIVO is a
-    // single-field write used by updateProfilo when the patched profilo
-    // is the currently active one (mirror sync). The canonical channel
-    // for full-profile activation remains APPLY_CAMBIO_PROFILO (reused
-    // by the attivaProfilo wrapper in CP5, not a new reducer case).
+    // the write amplification is negligible. The hours of the profile in
+    // use, another one or this one edited, change through
+    // APPLY_CAMBIO_PROFILO only: the profile and its plan together.
     case 'SET_PROFILI':
       return { ...state, profili: action.payload };
-
-    case 'SET_PROFILO_ATTIVO':
-      return { ...state, profiloAttivo: action.payload };
 
     // --- Generic settings (AMB-7a.M / §6.27) ----------------
     // Generic key/value update on state.impostazioni. Spread-merge keeps
@@ -290,6 +290,10 @@ export function reducer(state, action) {
     // The saves whose outcome was not known: one writer, the thunks.
     case 'SET_SALVATAGGI_INCERTI':
       return { ...state, salvataggiIncerti: action.payload ?? [] };
+
+    // The sheet after a change of hours or of profile: null when there is none.
+    case 'SET_AVVISO_ORARI':
+      return { ...state, avvisoOrari: action.payload };
 
     // --- Reminder channel (client of branch A) ---------------
     // The payload is the record of services/canalePush.js, validated there.

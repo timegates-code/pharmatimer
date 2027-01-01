@@ -1,4 +1,4 @@
-import { timeToMinutes, addMinutesToIso } from '../utils/time.js';
+import { addDays, timeToMinutes, addMinutesToIso } from '../utils/time.js';
 import {
   computeOraPrevista,
   computeOraPrevistaOnDay,
@@ -9,6 +9,7 @@ import {
   computeExtendedOccurrencesInWindow,
 } from './extendedFrequency.js';
 import { computeTInizio } from './startBoundary.js';
+import { firmaOrari } from './firmaOrari.js';
 
 // Re-export for backward compatibility with existing consumers and tests
 // that import { computeOraPrevista } from './planBuilder.js'.
@@ -17,31 +18,25 @@ export { computeOraPrevista };
 
 /**
  * Pure plan builder. Computes a derived view of (date, farmaco, dose) rows
- * from profilo + farmaci + orari_base + log_assunzioni.
+ * from profilo + farmaci + orari_base + log_assunzioni, and from the hours a change
+ * of schedule has kept.
  *
  * Purity rule: no Date.now(), no DB, no globals. Everything comes from ctx.
  * Input contract: data is well-formed (Step 4a — no defensive validation).
  *
- * Two-branch iteration model (§22.42 opt B' modulare):
+ * The doses of a farmaco come from dosiNaturali below, in two branches (§22.42 opt
+ * B' modulare):
  *   - Standard branch (tipo_frequenza='fisso' OR intervallo_ore<=24): per-day
- *     loop, one entry per orario_base row per active day.
- *   - Extended branch (intervallo_ore>24): post-loop pass via
- *     computeExtendedOccurrencesInWindow(). Path standard intoccato
- *     (zero rischio regressione su test esistenti).
+ *     loop, one dose per orario_base row per active day.
+ *   - Extended branch (intervallo_ore>24): computeExtendedOccurrencesInWindow().
+ *
+ * On the days a change of hours or of profile keeps (domain/cambioOrario.js), the
+ * doses are the kept ones (decision 1 of 2026-12-31). A registered dose is where
+ * the log says, at the hour of the log, even when the schedule does not hold it any
+ * more (1a): a presa never moves and never goes away with its row.
  */
 
-/**
- * Add n days to 'YYYY-MM-DD'. Local duplicate of utils/time addDays to avoid
- * exposing that internal here; kept private.
- */
-function addDaysLocal(dateStr, n) {
-  const d = new Date(dateStr + 'T12:00:00');
-  d.setDate(d.getDate() + n);
-  const y = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${mo}-${day}`;
-}
+const STATI_CHIUSI = Object.freeze(['presa', 'saltata', 'sospesa']);
 
 /**
  * Check whether a farmaco is active on a given date.
@@ -60,6 +55,66 @@ function isFarmacoActiveOn(farmaco, dateStr) {
 }
 
 /**
+ * The doses a schedule gives in a window of days, with no log and no kept hour: the
+ * one generator, of the plan and of the rule of a change (domain/cambioOrario.js).
+ * SENTINEL_FO_DOSI_NATURALI
+ *
+ * @param {{farmaco: import('./types.js').Farmaco, orari: import('./types.js').OrarioBase[],
+ *          profilo: import('./types.js').Profilo}} programma the rows of THIS farmaco
+ * @param {string} startDate 'YYYY-MM-DD'
+ * @param {number} numDays
+ * @returns {Array<{giorno: string, orario: import('./types.js').OrarioBase, ora: string|null}>}
+ *   `ora` is null when the profile cannot resolve it (P3)
+ */
+export function dosiNaturali({ farmaco, orari, profilo }, startDate, numDays) {
+  if (!farmaco.attivo) return [];
+  // Extended branch (§22.42 opt B'): data_inizio/data_fine handled inside helper.
+  if (isExtendedInterval(farmaco)) {
+    return computeExtendedOccurrencesInWindow(farmaco, orari, profilo, startDate, numDays)
+      .map((o) => ({ giorno: o.dateStr, orario: o.orario, ora: o.oraPrevista }));
+  }
+
+  // P20 par.4.8 (s.6.254): therapy-start boundary (immutable rule on
+  // DATE(created_at), see startBoundary.js). Fallback (A): rows without
+  // created_at (Dexie) degrade to data_inizio 00:00 = the pre-P20 date bound
+  // already enforced by isFarmacoActiveOn -> filter inert in local mode.
+  // SENTINEL_P20_PLAN_TINIZIO
+  const tInizio = computeTInizio(farmaco.data_inizio, farmaco.created_at);
+  const dosi = [];
+  for (let d = 0; d < numDays; d++) {
+    const giorno = addDays(startDate, d);
+    if (!isFarmacoActiveOn(farmaco, giorno)) continue;
+    for (const orario of orari) {
+      // F14 fisso_date flat-list per-date predicate (par.22.150): a valued
+      // orario.data_specifica materializes the row ONLY on its own day;
+      // NULL/absent = recurring row (fisso / intervallo behaviour unchanged).
+      // Direct ISO 'YYYY-MM-DD' string compare; nullish-safe (!= null) so a
+      // Dexie local-mode row lacking the column is treated as recurring.
+      if (orario.data_specifica != null && orario.data_specifica !== giorno) continue;
+      // Decisione 1 (DST): the label is resolved ON THIS DAY, so a dose
+      // planned in the skipped hour slides to the first existing time.
+      // P3 containment, PER DOSE: an orario the profile cannot resolve
+      // becomes a visible entry with no time and the flag set; the rest of
+      // the plan is untouched. Any other error still propagates.
+      let ora = null;
+      try {
+        ora = computeOraPrevistaOnDay(orario, profilo, giorno);
+      } catch (err) {
+        if (!isOrarioNonRisolvibile(err)) throw err;
+      }
+      // P20 par.4.8 visibility rule: occurrence generated <=>
+      // T_dose >= T_inizio (ISO string compare, sub-day precision on
+      // the creation day). SENTINEL_P20_PLAN_SKIP
+      // Not applied to a dose without a time: absence of information
+      // must never hide it (fail-safe, CLAUDE.md sez. 1).
+      if (ora !== null && tInizio != null && `${giorno}T${ora}` < tInizio) continue;
+      dosi.push({ giorno, orario, ora });
+    }
+  }
+  return dosi;
+}
+
+/**
  * Build the plan entry key. Stable across sessions.
  * @param {string} dateStr
  * @param {number} farmacoId
@@ -68,6 +123,19 @@ function isFarmacoActiveOn(farmaco, dateStr) {
  */
 function entryKey(dateStr, farmacoId, doseNumero) {
   return `${dateStr}-${farmacoId}-${doseNumero}`;
+}
+
+/** 'HH:MM' of the hour a log row carries ('HH:MM:SS' from the Mini), or null. */
+export function oraDelLog(log) {
+  return /^\d{2}:\d{2}/.test(log.ora_prevista ?? '') ? log.ora_prevista.slice(0, 5) : null;
+}
+
+/** The row of a dose that is not among the rows of the schedule. */
+function orarioFuori(farmacoId, { numero, ora, momento = null, data = null }) {
+  return {
+    farmaco_id: farmacoId, dose_numero: numero, ancora_riferimento: 'assoluto',
+    offset_minuti: ora === null ? null : timeToMinutes(ora), descrizione_momento: momento, data_specifica: data,
+  };
 }
 
 /**
@@ -84,6 +152,13 @@ function mergeLogIntoEntry(entry, log) {
   entry.ora_ricalcolata = log.ora_ricalcolata ?? null;
   entry.gap_minuti = log.gap_minuti ?? 0;
   entry.recupero_minuti = log.recupero_minuti ?? 0;
+  // SENTINEL_FO_ORA_DAL_REGISTRO -- 1a: a registered dose keeps the hour it was
+  // registered with, whatever the schedule says today.
+  const ora = STATI_CHIUSI.includes(log.stato) ? oraDelLog(log) : null;
+  if (ora !== null) {
+    entry.ora_prevista = ora;
+    delete entry.orario_non_risolvibile;
+  }
   // SENTINEL_QPERNO_SNAPSHOT -- snapshot-recupero-client (Q-PERNO-4=A).
   // The pre-recovery snapshot is a client-side session artifact: the server
   // has no such column by DDL, so a plan rebuilt from server logs lost it and
@@ -105,126 +180,61 @@ function mergeLogIntoEntry(entry, log) {
       : addMinutesToIso(entry.ora_ricalcolata, entry.recupero_minuti);
 }
 
+function perFarmaco(righe) {
+  const mappa = new Map();
+  for (const r of righe) {
+    if (!mappa.has(r.farmaco_id)) mappa.set(r.farmaco_id, []);
+    mappa.get(r.farmaco_id).push(r);
+  }
+  return mappa;
+}
+
+/**
+ * The days a change keeps for this schedule, from the memory of this farmaco: only
+ * the entry with its signature. SENTINEL_FO_GIORNI_TENUTI
+ * @param {Array<{firma: string, giorni: object}>|undefined} voci
+ */
+export function giorniTenuti(voci, programma) {
+  if (!Array.isArray(voci) || voci.length === 0) return {};
+  const firma = firmaOrari(programma);
+  return voci.find((v) => v.firma === firma)?.giorni ?? {};
+}
+
 /**
  * Build a multi-day plan from the given context.
  * Entries are sorted by (dateStr ASC, ora_prevista ASC).
- * Log rows that don't match any planned entry are silently ignored.
  *
  * @param {import('./types.js').PlanContext} ctx
  * @returns {import('./types.js').Plan}
  */
 export function buildMultiDayPlan(ctx) {
-  const { profilo, farmaci, orari, logAssunzioni, startDate, numDays } = ctx;
-
-  // Index orari by farmaco_id for fast lookup.
-  const orariByFarmaco = new Map();
-  for (const o of orari) {
-    if (!orariByFarmaco.has(o.farmaco_id)) orariByFarmaco.set(o.farmaco_id, []);
-    orariByFarmaco.get(o.farmaco_id).push(o);
-  }
-
-  // Index log by composite key for O(1) merge.
-  const logByKey = new Map();
-  for (const log of logAssunzioni) {
-    logByKey.set(entryKey(log.data, log.farmaco_id, log.dose_numero), log);
-  }
-
-  // P20 par.4.8 (s.6.254): per-farmaco therapy-start boundary, computed
-  // ONCE per build (immutable rule on DATE(created_at), see
-  // startBoundary.js). Fallback (A): rows without created_at (Dexie)
-  // degrade to data_inizio 00:00 = the pre-P20 date bound already
-  // enforced by isFarmacoActiveOn -> filter inert in local mode.
-  // SENTINEL_P20_PLAN_TINIZIO
-  const tInizioByFarmaco = new Map();
-  for (const f of farmaci) {
-    tInizioByFarmaco.set(f.id, computeTInizio(f.data_inizio, f.created_at));
-  }
+  const { profilo, farmaci, orari, logAssunzioni, startDate, numDays, oreTenute = {} } = ctx;
+  const dopo = addDays(startDate, numDays);
+  const fuoriFinestra = (giorno) => giorno < startDate || giorno >= dopo;
+  const orariByFarmaco = perFarmaco(orari);
+  const logByFarmaco = perFarmaco(logAssunzioni);
 
   /** @type {import('./types.js').Plan} */
   const plan = [];
 
-  // ----- Standard branch: per-day loop (intervallo_ore <= 24h or fisso) -----
-  for (let d = 0; d < numDays; d++) {
-    const dateStr = addDaysLocal(startDate, d);
-    for (const farmaco of farmaci) {
-      if (!isFarmacoActiveOn(farmaco, dateStr)) continue;
-      // Extended branch: skip here, handled in post-loop pass below (§22.42 opt B').
-      if (isExtendedInterval(farmaco)) continue;
-      const orariF = orariByFarmaco.get(farmaco.id) || [];
-      for (const orario of orariF) {
-        // F14 fisso_date flat-list per-date predicate (par.22.150): a valued
-        // orario.data_specifica materializes the row ONLY on its own dateStr;
-        // NULL/absent = recurring row (fisso / intervallo behaviour unchanged).
-        // Direct ISO 'YYYY-MM-DD' string compare; nullish-safe (!= null) so a
-        // Dexie local-mode row lacking the column is treated as recurring.
-        // Model-agnostic: indifferent to Pattern S vs flat list.
-        if (orario.data_specifica != null && orario.data_specifica !== dateStr) continue;
-        // Decisione 1 (DST): the label is resolved ON THIS DAY, so a dose
-        // planned in the skipped hour slides to the first existing time.
-        // P3 containment, PER DOSE: an orario the profile cannot resolve
-        // becomes a visible entry with no time and the flag set; the rest of
-        // the plan is untouched. Any other error still propagates.
-        let oraPrevista = null;
-        let nonRisolvibile = false;
-        try {
-          oraPrevista = computeOraPrevistaOnDay(orario, profilo, dateStr);
-        } catch (err) {
-          if (!isOrarioNonRisolvibile(err)) throw err;
-          nonRisolvibile = true;
-        }
-        // P20 par.4.8 visibility rule: occurrence generated <=>
-        // T_dose >= T_inizio (ISO string compare, sub-day precision on
-        // the creation day). SENTINEL_P20_PLAN_SKIP
-        // Not applied to a dose without a time: absence of information
-        // must never hide it (fail-safe, CLAUDE.md sez. 1).
-        const tInizio = tInizioByFarmaco.get(farmaco.id);
-        if (oraPrevista !== null && tInizio != null && `${dateStr}T${oraPrevista}` < tInizio) continue;
-        /** @type {import('./types.js').PlanEntry} */
-        const entry = {
-          key: entryKey(dateStr, farmaco.id, orario.dose_numero),
-          dateStr,
-          farmaco,
-          orario,
-          ora_prevista: oraPrevista,
-          ora_ricalcolata: null,
-          ora_ricalcolata_originale: null,
-          ora_effettiva: null,
-          delta_minuti: null,
-          gap_minuti: 0,
-          gap_originale: 0,
-          recupero_minuti: 0,
-          stato: 'prevista',
-          dose_prec_saltata: false,
-        };
-        if (nonRisolvibile) entry.orario_non_risolvibile = true;
-        const log = logByKey.get(entry.key);
-        if (log) mergeLogIntoEntry(entry, log);
-        plan.push(entry);
-      }
-    }
-  }
-
-  // ----- Extended branch: post-loop pass (intervallo_ore > 24h) -----
-  // Defensive attivo guard kept (cheap), data_inizio/data_fine handled inside helper.
-  for (const farmaco of farmaci) {
-    if (!isExtendedInterval(farmaco)) continue;
+  // The extended ones last: at the same hour the order of the cards is this one.
+  const inOrdine = [...farmaci.filter((f) => !isExtendedInterval(f)), ...farmaci.filter(isExtendedInterval)];
+  for (const farmaco of inOrdine) {
     if (!farmaco.attivo) continue;
-    const orariF = orariByFarmaco.get(farmaco.id) || [];
-    const occurrences = computeExtendedOccurrencesInWindow(
-      farmaco,
-      orariF,
-      profilo,
-      startDate,
-      numDays,
+    const programma = { farmaco, orari: orariByFarmaco.get(farmaco.id) ?? [], profilo };
+    const logByKey = new Map(
+      (logByFarmaco.get(farmaco.id) ?? []).map((l) => [entryKey(l.data, l.farmaco_id, l.dose_numero), l])
     );
-    for (const occ of occurrences) {
+    const viste = new Set();
+
+    const aggiungi = (giorno, orario, ora, tolta = false) => {
       /** @type {import('./types.js').PlanEntry} */
       const entry = {
-        key: entryKey(occ.dateStr, farmaco.id, occ.orario.dose_numero),
-        dateStr: occ.dateStr,
+        key: entryKey(giorno, farmaco.id, orario.dose_numero),
+        dateStr: giorno,
         farmaco,
-        orario: occ.orario,
-        ora_prevista: occ.oraPrevista,
+        orario,
+        ora_prevista: ora,
         ora_ricalcolata: null,
         ora_ricalcolata_originale: null,
         ora_effettiva: null,
@@ -235,10 +245,30 @@ export function buildMultiDayPlan(ctx) {
         stato: 'prevista',
         dose_prec_saltata: false,
       };
-      if (occ.nonRisolvibile) entry.orario_non_risolvibile = true;
+      if (ora === null) entry.orario_non_risolvibile = true;
+      if (tolta) entry.tolta = true;
       const log = logByKey.get(entry.key);
       if (log) mergeLogIntoEntry(entry, log);
+      viste.add(entry.key);
       plan.push(entry);
+    };
+
+    const tenuti = giorniTenuti(oreTenute[farmaco.id], programma);
+    for (const { giorno, orario, ora } of dosiNaturali(programma, startDate, numDays)) {
+      if (!tenuti[giorno]) aggiungi(giorno, orario, ora);
+    }
+    for (const [giorno, { dosi }] of Object.entries(tenuti)) {
+      if (fuoriFinestra(giorno)) continue;
+      for (const d of dosi) aggiungi(giorno, orarioFuori(farmaco.id, d), d.ora, d.tolta === true);
+    }
+    // SENTINEL_FO_REGISTRATE_SENZA_ORARIO -- 1a: a dose the schedule does not hold
+    // any more, and that is registered, is shown all the same; not after the end of
+    // the therapy, that the person has confirmed.
+    for (const [key, log] of logByKey) {
+      if (viste.has(key) || !STATI_CHIUSI.includes(log.stato) || fuoriFinestra(log.data)) continue;
+      if (farmaco.data_fine && log.data > farmaco.data_fine) continue;
+      const ora = oraDelLog(log);
+      aggiungi(log.data, orarioFuori(farmaco.id, { numero: log.dose_numero, ora }), ora, true);
     }
   }
 

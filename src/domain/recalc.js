@@ -46,11 +46,7 @@
 import { calcolaDelta, composeIsoDateTime, addMinutesToIso, parseIsoDateTime } from '../utils/time.js';
 import { SOGLIA_PROMPT_RECUPERO } from './constants.js';
 import { DomainError } from './errors.js';
-import {
-  computeOraPrevistaOnDay,
-  isOrarioNonRisolvibile,
-  ORARIO_NON_RISOLVIBILE,
-} from './orarioResolver.js';
+import { ORARIO_NON_RISOLVIBILE } from './orarioResolver.js';
 import { istanteDose } from './promemoria.js';
 import { ricalcoloAmmesso, annullamentoAmmesso } from './daRegistrare.js';
 import { restaLaProssima } from './postoDellaDose.js';
@@ -145,7 +141,13 @@ function patchEntry(plan, entryKey, patch) {
 
 /**
  * Find the next dose for the given farmaco after (dateStr, doseNumero).
- * Lookup order:
+ *
+ * Fixed hours and specific dates: by HOUR (F1 4.3 of 2026-12-31). After a change
+ * the numbers do not follow the hours any more, and a dose taken this morning with
+ * the number that comes next would forbid the undo of the one of this evening.
+ *
+ * Interval farmaci: by number, as the Mini does, until the phone and the Mini change
+ * together (decision 9 of 2026-12-30). Lookup order:
  *   1. same day, dose_numero + 1
  *   2. first following day with dose_numero === 1 for the same farmaco
  *
@@ -156,42 +158,40 @@ function patchEntry(plan, entryKey, patch) {
  * @returns {import('./types.js').PlanEntry | null}
  */
 function findNextDose(plan, farmacoId, dateStr, doseNumero) {
-  // Same day: next dose_numero
-  const sameDay = plan.find(
-    (e) =>
-      e.farmaco.id === farmacoId &&
-      e.dateStr === dateStr &&
-      e.orario.dose_numero === doseNumero + 1
-  );
-  if (sameDay) return sameDay;
+  const sue = plan.filter((e) => e.farmaco.id === farmacoId);
+  const target = sue.find((e) => e.dateStr === dateStr && e.orario.dose_numero === doseNumero);
+  if (target && target.farmaco.tipo_frequenza !== 'intervallo') return dopoPerOra(sue, target);
 
-  // F14 fisso_date (flat-list, par.22.150): a dated target dose
-  // (orario.data_specifica != null) is an independent (date, time) occurrence
-  // with no recurrence, hence no cross-day successor. Suppress the cross-day
-  // fallback to avoid spurious dose_prec_saltata and false DOWNSTREAM_USER_EDITS
-  // across unrelated dates. The signature is unchanged (the 4 callers stay
-  // untouched): the target is located in the plan by (farmacoId, dateStr,
-  // doseNumero). A NULL/absent data_specifica preserves the recurring path.
-  const targetEntry = plan.find(
-    (e) =>
-      e.farmaco.id === farmacoId &&
-      e.dateStr === dateStr &&
-      e.orario.dose_numero === doseNumero
-  );
-  if (targetEntry && targetEntry.orario.data_specifica != null) return null;
+  // Same day: next dose_numero
+  const sameDay = sue.find((e) => e.dateStr === dateStr && e.orario.dose_numero === doseNumero + 1);
+  if (sameDay) return sameDay;
 
   // Cross-day: first following day whose dose_numero === 1 for the same farmaco.
   // We iterate forward day by day because the plan may span multiple days and
   // we want the earliest occurrence.
-  const candidates = plan
-    .filter(
-      (e) =>
-        e.farmaco.id === farmacoId &&
-        e.orario.dose_numero === 1 &&
-        e.dateStr > dateStr
-    )
+  const candidates = sue
+    .filter((e) => e.orario.dose_numero === 1 && e.dateStr > dateStr)
     .sort((a, b) => (a.dateStr < b.dateStr ? -1 : 1));
   return candidates[0] ?? null;
+}
+
+/**
+ * The first dose after `target` by hour, the numbers only between two at the same
+ * one; a dose without an hour is nowhere. SENTINEL_FO_DOSE_DOPO_PER_ORA
+ *
+ * F14 fisso_date (flat-list, par.22.150): a dated dose is an independent (date,
+ * time) occurrence with no recurrence, hence no cross-day successor: another date
+ * would give a spurious dose_prec_saltata and a false DOWNSTREAM_USER_EDITS.
+ */
+function dopoPerOra(sue, target) {
+  const t = istanteDose(target);
+  if (t === null) return null;
+  const aDate = target.farmaco.tipo_frequenza === 'fisso_date' || target.orario.data_specifica != null;
+  const viene = (a, b) => istanteDose(a) - istanteDose(b) || a.orario.dose_numero - b.orario.dose_numero;
+  const dopo = sue.filter((e) => (
+    istanteDose(e) !== null && viene(e, target) > 0 && (!aDate || e.dateStr === target.dateStr)
+  ));
+  return dopo.sort(viene)[0] ?? null;
 }
 
 // ============================================================
@@ -562,7 +562,7 @@ export function applyRecupero(plan, entryKey, recuperoMinuti) {
 }
 
 // ============================================================
-// CP3 — applyAnnullaAssunzione, ricalcolaPianoDaProfilo
+// CP3 — applyAnnullaAssunzione
 // ============================================================
 
 /**
@@ -683,72 +683,6 @@ export function applyAnnullaAssunzione(plan, entryKey, opzioni = {}) {
   }
 
   return { plan: p, logWrites, prompt: null };
-}
-
-/**
- * Recompute ora_prevista on every entry by applying the new profile.
- *
- * NOTA IMPORTANTE — entries in stato 'presa':
- * ora_prevista viene aggiornato al nuovo profilo, ma ora_effettiva e
- * delta_minuti restano invariati. Questo significa che dopo il ricalcolo
- * delta_minuti NON corrisponde più a (ora_effettiva - ora_prevista):
- * delta è un fatto storico rispetto al programma vigente al momento
- * dell'assunzione, non una quantità derivabile dai campi correnti.
- *
- * Se in futuro servirà il "delta ricalcolato sul nuovo profilo", si
- * aggiungerà un campo dedicato — delta_minuti non va mai sovrascritto.
- *
- * NOTA — entries in stato 'ricalcolata':
- * vengono resettate a 'prevista' con ora_ricalcolata=null,
- * ora_ricalcolata_originale=null, gap_minuti=0, gap_originale=0,
- * recupero_minuti=0. La catena di ricalcolo rispetto al profilo precedente
- * non ha più significato con il nuovo schema — l'utente riparte pulito.
- * Questa scelta è documentata nel Changelog Fase 2 §6.15 (AMB-3).
- *
- * NOTA — entries in stato 'saltata' / 'sospesa':
- * ora_prevista aggiornata; tutti gli altri campi invariati.
- *
- * Questa funzione NON ritorna ApplyResult: nessun logWrite, nessun prompt.
- * È uso previsto che il chiamante (es. repository.setProfiloAttivo) azzeri
- * ora_prevista in orari_base usando computeOraPrevista separatamente; questa
- * funzione opera sul piano in-memory.
- *
- * @param {import('./types.js').Plan} plan
- * @param {import('./types.js').Profilo} nuovoProfilo
- * @returns {import('./types.js').Plan}
- */
-export function ricalcolaPianoDaProfilo(plan, nuovoProfilo) {
-  return plan.map((e) => {
-    // Decisione 1 (DST): label ON THE ENTRY'S DAY. P3 containment, PER DOSE:
-    // a dose the new profile cannot resolve keeps its place with no time
-    // and the flag set; a previous flag is cleared when it resolves again.
-    let nuovaOraPrevista = null;
-    let nonRisolvibile = false;
-    try {
-      nuovaOraPrevista = computeOraPrevistaOnDay(e.orario, nuovoProfilo, e.dateStr);
-    } catch (err) {
-      if (!isOrarioNonRisolvibile(err)) throw err;
-      nonRisolvibile = true;
-    }
-    const { orario_non_risolvibile: _precedente, ...base } = e;
-    const flag = nonRisolvibile ? { orario_non_risolvibile: true } : {};
-    if (e.stato === 'ricalcolata') {
-      return {
-        ...base,
-        ora_prevista: nuovaOraPrevista,
-        ora_ricalcolata: null,
-        ora_ricalcolata_originale: null,
-        gap_minuti: 0,
-        gap_originale: 0,
-        recupero_minuti: 0,
-        stato: 'prevista',
-        dose_prec_saltata: false,
-        ...flag,
-      };
-    }
-    // For 'prevista', 'presa', 'saltata', 'sospesa': only ora_prevista is refreshed.
-    return { ...base, ora_prevista: nuovaOraPrevista, ...flag };
-  });
 }
 
 // ============================================================

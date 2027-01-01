@@ -92,6 +92,7 @@ import {
   selectStatiCard,
   selectDosiCheAspettano,
   selectDoveTorna,
+  selectPostiNelGiorno,
 } from '../../state/selectors.js';
 import {
   groupEntriesByDayAndMomento,
@@ -316,6 +317,7 @@ export default function OggiView() {
   const fuoriPiano = selectEsitiFuoriPiano(state);
   const pianoAllaSuaOra = state.plan.filter((e) => !chiaviDaRegistrare.has(e.key));
   const groupedDays = groupEntriesByDayAndMomento(pianoAllaSuaOra);
+  const posti = selectPostiNelGiorno(state);
 
   const counters = useMemo(
     () => selectCountersForDay(state, today, now.date),
@@ -548,6 +550,7 @@ export default function OggiView() {
       entry={entry}
       bucketDateStr={bucketDateStr}
       state={statoVisivo}
+      posto={posti.get(entry.key)}
       attesa={rigaAttesa(entry)}
       avvisoTocco={tocchi.avviso === entry.key ? testoToccoRipetuto(entry.farmaco.nome) : null}
       esito={esiti?.[entry.key] ?? null}
@@ -575,6 +578,77 @@ export default function OggiView() {
       onSospesaTap={(en, el) => setSospesaModal({ open: true, entry: en, triggerEl: el })}
       onGapTap={(en, el) => setRecuperoModal({ entry: en, source: 'manual', triggerEl: el })}
     />
+  );
+
+  const renderGiorno = (day) => (
+    <div key={day.dateStr}>
+      {/* DATE SEPARATOR — 7d-1 sticky pill (AMB-7d-1.H / §6.34+§6.44).
+          Replaces the 7b-1 "line · label · line" layout: line dashes
+          don't read well pinned; a full-width pill with icon +
+          label + strong bg reads instantly while scrolling.
+          `top-[149px]` recalibrated in 8d-C (§6.110) after 8d-B
+          (§6.107) rolled back the dynamic ResizeObserver approach
+          (scroll lock regression + CSS var never set due to
+          early-return idle->ready). 149px = header measured
+          post-mount in 8d-B browser DevTools; static calibration
+          accepts residual gap if header layout reflows. Closes
+          §6.96. */}
+      <div
+        className="sticky top-[var(--sticky-offset,149px)] z-20 my-4 py-1.5 px-3 rounded-md flex items-center justify-center gap-2"
+        style={{
+          background: t.dateSepBgStrong,
+          boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+        }}
+      >
+        <IconCalendar color={t.dateSepTx} size={12} />
+        <span
+          className="text-xs font-bold uppercase tracking-wider"
+          style={{ color: t.dateSepTx }}
+        >
+          {formatDateLabel(day.dateStr, today)}
+        </span>
+      </div>
+
+      {/* MOMENTO GROUPS */}
+      {day.groups.map((group, gIdx) => (
+        <div key={`${day.dateStr}-g${gIdx}`} className="mb-3">
+          <div
+            className="text-xs font-semibold uppercase tracking-wider mb-2 mt-3 px-1"
+            style={{ color: t.textSecondary }}
+          >
+            {group.primaOra == null
+              ? ORARIO_NON_RISOLVIBILE_ETICHETTA.toUpperCase()
+              : `ORE ${group.primaOra}`}
+            {group.descrizioneMomento
+              ? ` — ${group.descrizioneMomento.toUpperCase()}`
+              : ''}
+          </div>
+          {group.entries.map((entry, eIdx) => {
+            // Gap +12px on time change within the same momento (§6.29).
+            // 9-A §6.116b: extract HH:MM via entryHHMM helper —
+            // ora_ricalcolata is now ISO 'YYYY-MM-DDTHH:MM' (CP3),
+            // so direct string compare across mixed ISO/HH:MM
+            // values would always return !== when only one side
+            // had a recalc.
+            const thisTime = entryHHMM(entry);
+            const prevEntry = eIdx > 0 ? group.entries[eIdx - 1] : null;
+            const prevTime = prevEntry ? entryHHMM(prevEntry) : null;
+            const needsGap = prevTime !== null && thisTime !== prevTime;
+            const marginTop = eIdx === 0 ? 0 : needsGap ? 12 : 4;
+            // S2b: the one classification of the cards. A card
+            // blocked by an outcome keeps a neutral look, never
+            // "in ritardo" or "prossima": it is not da prendere (S2a).
+            const classe = statiCard.get(entry.key);
+            const statoVisivo = classe === 'bloccata' ? 'in_attesa' : classe;
+            return (
+              <div key={entry.key} style={{ marginTop }}>
+                {renderCard(entry, statoVisivo, day.dateStr)}
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
   );
 
   return (
@@ -726,7 +800,11 @@ export default function OggiView() {
             </div>
           )}
           {fuoriPiano.length > 0 && <EsitiFuoriPiano oggiStr={today} adesso={adessoOrologio} />}
-          {todayEntries.length === 0 ? (
+          {/* SENTINEL_FO_CARD_DI_IERI -- choice 3 A of 2026-12-31: with no dose today the
+              cards of yesterday stay, above the next therapy. One of last evening may
+              still be to take. */}
+          {(todayEntries.length > 0 ? groupedDays : groupedDays.filter((day) => day.dateStr <= today)).map(renderGiorno)}
+          {todayEntries.length === 0 && (
             // CP3-bis Sessione 11-quater (par.6.207 Opzione A): quaternario
             // lineare. L2-NEW PianoFuturoEmptyState PRECEDE L2-OLD
             // PreviewBlock per coprire il caso "piano non ancora iniziato"
@@ -742,77 +820,6 @@ export default function OggiView() {
             ) : (
               <NoDosesEmptyState state={state} today={today} theme={t} />
             )
-          ) : (
-            groupedDays.map((day) => (
-              <div key={day.dateStr}>
-                {/* DATE SEPARATOR — 7d-1 sticky pill (AMB-7d-1.H / §6.34+§6.44).
-                    Replaces the 7b-1 "line · label · line" layout: line dashes
-                    don't read well pinned; a full-width pill with icon +
-                    label + strong bg reads instantly while scrolling.
-                    `top-[149px]` recalibrated in 8d-C (§6.110) after 8d-B
-                    (§6.107) rolled back the dynamic ResizeObserver approach
-                    (scroll lock regression + CSS var never set due to
-                    early-return idle->ready). 149px = header measured
-                    post-mount in 8d-B browser DevTools; static calibration
-                    accepts residual gap if header layout reflows. Closes
-                    §6.96. */}
-                <div
-                  className="sticky top-[var(--sticky-offset,149px)] z-20 my-4 py-1.5 px-3 rounded-md flex items-center justify-center gap-2"
-                  style={{
-                    background: t.dateSepBgStrong,
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
-                  }}
-                >
-                  <IconCalendar color={t.dateSepTx} size={12} />
-                  <span
-                    className="text-xs font-bold uppercase tracking-wider"
-                    style={{ color: t.dateSepTx }}
-                  >
-                    {formatDateLabel(day.dateStr, today)}
-                  </span>
-                </div>
-
-                {/* MOMENTO GROUPS */}
-                {day.groups.map((group, gIdx) => (
-                  <div key={`${day.dateStr}-g${gIdx}`} className="mb-3">
-                    <div
-                      className="text-xs font-semibold uppercase tracking-wider mb-2 mt-3 px-1"
-                      style={{ color: t.textSecondary }}
-                    >
-                      {group.primaOra == null
-                        ? ORARIO_NON_RISOLVIBILE_ETICHETTA.toUpperCase()
-                        : `ORE ${group.primaOra}`}
-                      {group.descrizioneMomento
-                        ? ` — ${group.descrizioneMomento.toUpperCase()}`
-                        : ''}
-                    </div>
-                    {group.entries.map((entry, eIdx) => {
-                      // Gap +12px on time change within the same momento (§6.29).
-                      // 9-A §6.116b: extract HH:MM via entryHHMM helper —
-                      // ora_ricalcolata is now ISO 'YYYY-MM-DDTHH:MM' (CP3),
-                      // so direct string compare across mixed ISO/HH:MM
-                      // values would always return !== when only one side
-                      // had a recalc.
-                      const thisTime = entryHHMM(entry);
-                      const prevEntry = eIdx > 0 ? group.entries[eIdx - 1] : null;
-                      const prevTime = prevEntry ? entryHHMM(prevEntry) : null;
-                      const needsGap = prevTime !== null && thisTime !== prevTime;
-                      const marginTop = eIdx === 0 ? 0 : needsGap ? 12 : 4;
-                      // S2b: the one classification of the cards. A card
-                      // blocked by an outcome keeps a neutral look, never
-                      // "in ritardo" or "prossima": it is not da prendere (S2a).
-                      const classe = statiCard.get(entry.key);
-                      const statoVisivo = classe === 'bloccata' ? 'in_attesa' : classe;
-                      return (
-                        <div key={entry.key} style={{ marginTop }}>
-                          {renderCard(entry, statoVisivo, day.dateStr)}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            ))
           )}
         </div>
       </div>

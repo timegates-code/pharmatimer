@@ -277,6 +277,18 @@ describe('rescheduleAllNotifications — CP4 fix §6.127 + §6.128', () => {
     expect(service.showDoseNotification.mock.calls[0][0].key).toBe('2026-04-27-1-2');
   });
 
+  it('una dose tolta dagli orari non arma il timer; le altre si', () => {
+    // SENTINEL_FO_PIN_TOLTA_SENZA_TIMER -- 1f del 31/12/2026.
+    const dose = (n, ora, extra = {}) => ({
+      key: `2026-04-27-1-${n}`, dateStr: '2026-04-27', stato: 'prevista', orario: { farmaco_id: 1, dose_numero: n }, ora_prevista: ora, ...extra,
+    });
+    const service = makeServiceMock();
+    rescheduleAllNotifications(makeMockState({
+      today: '2026-04-27', plan: [dose(1, '12:00', { tolta: true }), dose(2, '18:00')], farmaci: [{ id: 1, nome: 'Test1' }],
+    }), service);
+    expect(service.showDoseNotification.mock.calls.map(([e]) => e.key)).toEqual(['2026-04-27-1-2']);
+  });
+
   it('§6.128: legge state.farmaci come array (non come dict)', () => {
     const state = makeMockState({
       today: '2026-04-27',

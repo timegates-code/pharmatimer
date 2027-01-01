@@ -72,6 +72,18 @@ describe('salto di primavera, 29 marzo 2026', () => {
     expect(scivolata.orario_non_risolvibile).toBeUndefined();
   });
 
+  it('una dose legata alla colazione delle 02:30 e delle 02:30 il 28, e delle 03:00 il 29', () => {
+    const plan = buildMultiDayPlan({
+      profilo: { ...profilo, ora_colazione: '02:30' },
+      farmaci: [makeFarmaco()],
+      orari: [makeOrario(1, 1, 0, 'colazione')],
+      logAssunzioni: [],
+      startDate: '2026-03-28',
+      numDays: 2,
+    });
+    expect(plan.map((e) => [e.dateStr, e.ora_prevista])).toEqual([['2026-03-28', '02:30'], ['2026-03-29', '03:00']]);
+  });
+
   it('ramo esteso (48h a giorni civili): la occorrenza che cade il 29 marzo porta la etichetta scivolata', () => {
     const esteso = makeFarmaco({
       id: 2,

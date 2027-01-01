@@ -13,9 +13,10 @@ import {
   applyRipristino,
   applyAnnullaAssunzione,
   buildLogWrite,
-  ricalcolaPianoDaProfilo,
 } from '../domain/recalc.js';
 import { buildMultiDayPlan } from '../domain/planBuilder.js';
+import { cambiaOrario } from '../domain/cambioOrario.js';
+import { firmaOrari } from '../domain/firmaOrari.js';
 // CP4 par.6.172/175: opt-in seed loader for completeOnboarding('demo').
 import { runSeedIfNeeded } from '../data/seed.js';
 // CP6 v3.0.0 Step 1 (§6.180-181): direct db access for resetAllData
@@ -60,7 +61,17 @@ import {
 } from '../domain/salvataggio.js';
 import { defaultNewId } from '../domain/outboxSplitter.js';
 import { leggiIncerti, scriviIncerti } from '../data/repository/salvataggiStore.js';
-import { testoSalvaNonRiuscito, testoEliminaNonRiuscito } from '../utils/testi.js';
+import {
+  leggiOreTenute,
+  oreTenuteDal,
+  scriviOreTenute,
+  svuotaOreTenute,
+} from '../data/repository/oreTenuteStore.js';
+import {
+  testoSalvaNonRiuscito,
+  testoEliminaNonRiuscito,
+  testoProfiloNonRiuscito,
+} from '../utils/testi.js';
 import { rescheduleAllNotifications } from '../services/notifications.js';
 
 // ------------------------------------------------------------
@@ -475,6 +486,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   let salvataggi = 0;
   // The log as it was read last, for a plan built with no request.
   let registroLetto = [];
+  // Per form: the change of its last "Salva" whose outcome is not known, with the day
+  // of the tap, for the sheet to show when the list says it was written.
+  const cambiInDubbio = new Map();
 
   function impostaIncerti(lista) {
     incerti = lista;
@@ -548,7 +562,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       const sciolti = incerti.map((r) =>
         risolviIncerto(r, elenco, Date.now(), { aperta: inViaggio.has(r.codice) })
       );
+      const adessoSalvati = sciolti.filter((r, i) => r !== incerti[i] && r.stato === STATI_INCERTO.SALVATO);
       if (sciolti.some((r, i) => r !== incerti[i])) impostaIncerti(sciolti);
+      for (const { codice } of adessoSalvati) cambioScritto(codice);
       // Not awaited: the log has no time limit of its own, and the next read of
       // the list must not wait for it.
       void rebuildPlanFromFresh({
@@ -565,38 +581,138 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
 
   /**
    * SENTINEL_FO_MOSTRA_SUBITO
-   * These farmaci and rows, in the list and in Oggi at once: the plan is built
-   * from what the phone holds, with no request that may not come back. The log is
-   * the one read last, under the doses on screen, which carry the gestures made
-   * since: a registered presa stays registered. The page timers and the published
-   * calendar follow the plan from their one seat, the effect of AppContext.
+   * The log as it is now, with no request that may not come back: the rows read
+   * last, under the doses on screen, which carry the gestures made since. A
+   * registered presa stays registered.
    */
-  function mostraElenco(farmaci, orari) {
-    const stato = getState();
-    dispatch({ type: 'SET_FARMACI', payload: farmaci });
-    dispatch({ type: 'SET_ORARI', payload: orari });
-    if (!stato.profiloAttivo) return;
+  function registroDiAdesso(stato) {
     const righe = new Map(registroLetto.map((l) => [chiaveEsito(l), l]));
     for (const e of stato.plan ?? []) {
       if (e.stato === 'prevista') righe.delete(e.key);
       else righe.set(e.key, buildLogWrite(e));
     }
-    const registro = [...righe.values()];
+    return [...righe.values()];
+  }
+
+  /** The plan from what the phone holds, for these farmaci, rows and profile. */
+  function pianoSubito({ profilo, farmaci, orari }) {
+    const stato = getState();
+    const registro = registroDiAdesso(stato);
     const today = selectToday(stato);
     const startDate = addDays(today, -PLAN_DAYS_BEFORE);
-    const plan = buildMultiDayPlan({
-      profilo: stato.profiloAttivo,
-      farmaci,
-      orari,
-      logAssunzioni: registro.filter((l) => l.data >= startDate),
-      startDate,
-      numDays: PLAN_TOTAL_DAYS,
-    });
     const uscite = registro.filter((l) => l.data < startDate && l.stato === 'presa');
-    dispatch({
-      type: 'REBUILD_PLAN',
-      payload: { plan, lastBuiltForDay: today, preseUscite: [...(stato.preseUscite ?? []), ...uscite] },
+    return {
+      plan: costruisciPiano({
+        profilo, farmaci, orari, today, logAssunzioni: registro.filter((l) => l.data >= startDate),
+      }),
+      lastBuiltForDay: today,
+      preseUscite: [...(stato.preseUscite ?? []), ...uscite],
+    };
+  }
+
+  /**
+   * These farmaci and rows, in the list and in Oggi at once. The page timers and the
+   * published calendar follow the plan from their one seat, the effect of AppContext.
+   */
+  function mostraElenco(farmaci, orari) {
+    const { profiloAttivo: profilo } = getState();
+    dispatch({ type: 'SET_FARMACI', payload: farmaci });
+    dispatch({ type: 'SET_ORARI', payload: orari });
+    if (profilo) dispatch({ type: 'REBUILD_PLAN', payload: pianoSubito({ profilo, farmaci, orari }) });
+  }
+
+  // ----------------------------------------------------------
+  // A change of hours, or of profile, and the doses of today (cause 7)
+  // ----------------------------------------------------------
+  // Decisions 1 and 2 of 2026-12-31. The rule is in domain/cambioOrario.js; here,
+  // when it runs and what is remembered.
+
+  /**
+   * SENTINEL_FO_UN_PIANO_SOLO
+   * The one seat that builds a plan: the opening, every reread, a save, a change of
+   * profile. The hours a change keeps are read each time, so the plan is the same
+   * whoever asks for it.
+   */
+  function costruisciPiano({ profilo, farmaci, orari, logAssunzioni, today }) {
+    const startDate = addDays(today, -PLAN_DAYS_BEFORE);
+    return buildMultiDayPlan({
+      profilo, farmaci, orari, logAssunzioni, startDate, numDays: PLAN_TOTAL_DAYS, oreTenute: oreTenuteDal(startDate),
     });
+  }
+
+  /** Write the memory without the entries of this farmaco that `superata` names. */
+  function dimenticaOre(farmacoId, superata) {
+    const { [farmacoId]: sue = [], ...altre } = leggiOreTenute();
+    const restano = sue.filter((v) => !superata(v.firma));
+    if (restano.length < sue.length) scriviOreTenute(restano.length > 0 ? { ...altre, [farmacoId]: restano } : altre);
+  }
+
+  /**
+   * SENTINEL_FO_ORE_PRIMA_DELL_INVIO
+   * What a change keeps, worked out and remembered BEFORE it leaves. An app closed
+   * halfway, or an answer that is lost, finds the right hours whether the change was
+   * written or not: each schedule has its own, and the ones of before stay until the
+   * new one is confirmed (point g of the answer to F1).
+   * @param {Array<{prima: object, dopo: object}>} coppie the schedules, one farmaco each
+   * @returns {{causa: null, cambi: object[]}|{causa: 'calcolo'|'memoria'}} with a
+   *   `causa` the change must not leave
+   */
+  function preparaCambi(coppie) {
+    const stato = getState();
+    const { dateStr: oggi, date } = resolveNow(stato);
+    const memoria = leggiOreTenute();
+    const nuova = { ...memoria };
+    const cambi = [];
+    try {
+      const registro = registroDiAdesso(stato);
+      for (const { prima, dopo } of coppie) {
+        const { id, nome } = dopo.farmaco;
+        const sue = memoria[id] ?? [];
+        const c = cambiaOrario({
+          prima, dopo, registro, oggi, adessoMs: date.getTime(), tenute: sue, esiti: esiti.tutti(),
+          piano: stato.plan ?? [], giornoDelPiano: stato.lastBuiltForDay ?? oggi,
+        });
+        if (c.uguale) continue;
+        cambi.push({ farmacoId: id, nome, giorno: oggi, prima, firma: c.firma, righe: c.righe });
+        const voci = sue.filter((v) => v.firma !== c.firma);
+        if (Object.keys(c.giorni).length > 0) voci.push({ firma: c.firma, giorni: c.giorni });
+        if (voci.length > 0) nuova[id] = voci;
+        else delete nuova[id];
+      }
+    } catch {
+      // SENTINEL_FO_CALCOLO_CADUTO -- point m.
+      return { causa: 'calcolo' };
+    }
+    const cambiata = JSON.stringify(nuova) !== JSON.stringify(memoria);
+    return cambiata && !scriviOreTenute(nuova) ? { causa: 'memoria' } : { causa: null, cambi };
+  }
+
+  /**
+   * The sheet "Gli orari di oggi" (decision 7 of 2026-12-31): what of today does not
+   * follow the new hours, by farmaco. With nothing to say there is no sheet.
+   */
+  function mostraAvvisoOrari(cambi) {
+    const oggi = selectToday(getState());
+    const nuovi = cambi
+      .filter((c) => c.righe.length > 0 && c.giorno === oggi)
+      .map(({ farmacoId, nome, giorno, righe }) => ({ farmacoId, nome, giorno, righe }));
+    if (nuovi.length === 0) return;
+    const altri = (getState().avvisoOrari ?? []).filter((a) => !nuovi.some((n) => n.farmacoId === a.farmacoId));
+    dispatch({ type: 'SET_AVVISO_ORARI', payload: [...altri, ...nuovi] });
+  }
+
+  /** "Ho capito". */
+  function chiudiAvvisoOrari() {
+    dispatch({ type: 'SET_AVVISO_ORARI', payload: null });
+  }
+
+  /** The list of the Mini has the change of this form, whose answer had been lost. */
+  function cambioScritto(codice) {
+    const cambio = cambiInDubbio.get(codice);
+    if (!cambio) return;
+    cambiInDubbio.delete(codice);
+    dimenticaOre(cambio.farmacoId, (firma) => firma !== cambio.firma);
+    mostraAvvisoOrari([cambio]);
   }
 
   /** What a failure says of the farmaco. Without a Mini, the phone wrote nothing. */
@@ -701,14 +817,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // the collection at the top of init ran before any request.
       raccogliStatoCopia({ dispatch, repo });
 
-      const plan = buildMultiDayPlan({
-        profilo: profiloAttivo,
-        farmaci,
-        orari,
-        logAssunzioni,
-        startDate,
-        numDays: PLAN_TOTAL_DAYS,
-      });
+      const plan = costruisciPiano({ profilo: profiloAttivo, farmaci, orari, logAssunzioni, today });
 
       dispatch({
         type: 'INIT_SUCCESS',
@@ -778,13 +887,12 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // SENTINEL_FO_STATO_DI_ADESSO -- the farmaci as they are now, and not as they
       // were when the log was asked for: one saved in the meantime stays in Oggi.
       const adesso = getState();
-      const plan = buildMultiDayPlan({
+      const plan = costruisciPiano({
         profilo: adesso.profiloAttivo ?? state.profiloAttivo,
         farmaci: adesso.farmaci,
         orari: adesso.orari,
         logAssunzioni,
-        startDate,
-        numDays: PLAN_TOTAL_DAYS,
+        today,
       });
       dispatch({
         type: 'REBUILD_PLAN',
@@ -1139,58 +1247,56 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   }
 
   // ----------------------------------------------------------
-  // cambiaProfilo — pessimistic (persist first, dispatch after)
+  // The profile in use — pessimistic (persist first, dispatch after)
   // ----------------------------------------------------------
 
-  async function cambiaProfilo(profilo) {
+  /**
+   * SENTINEL_FO_ORE_DEL_PROFILO
+   * The hours of the profile in use change: another profile, or this one edited. The
+   * same rule as a change of the hours of a farmaco, one farmaco at a time (decision
+   * 1 of 2026-12-31): no dose registered or past moves, a recalculated one stays, and
+   * no row of the log is touched. The profile lives on the phone, so the plan follows
+   * at once, with no request. A failure is said by the form that asked, with the text
+   * returned here.
+   * @param {{profilo: object, scrivi: () => Promise<void>, azione: 'Attiva'|'Salva'}} a
+   *   the profile as it will be, how the phone writes it, and the button of the form
+   * @returns {Promise<{ok: true}|{ok: false, testo: string}>}
+   */
+  async function cambiaOreDelProfilo({ profilo, scrivi, azione }) {
+    const { farmaci, orari, profiloAttivo: prima } = getState();
+    const programma = (farmaco, p) => ({ farmaco, orari: orari.filter((o) => o.farmaco_id === farmaco.id), profilo: p });
+    const { causa, cambi } = preparaCambi(
+      farmaci.map((f) => ({ prima: programma(f, prima), dopo: programma(f, profilo) }))
+    );
+    if (causa !== null) return { ok: false, testo: testoProfiloNonRiuscito({ azione, causa }) };
     try {
-      const currentPlan = getState().plan;
-      // ricalcolaPianoDaProfilo in recalc.js returns a bare Plan (array).
-      // AMB-5b2.B: accept both shapes for future-proofing.
-      const out = ricalcolaPianoDaProfilo(currentPlan, profilo);
-      const newPlan = Array.isArray(out) ? out : out?.plan;
-      if (!Array.isArray(newPlan)) {
-        throw new Error('ricalcolaPianoDaProfilo: invalid return shape');
-      }
-
-      const logsToDelete = currentPlan
-        .filter((e) => e.stato === 'ricalcolata')
-        .map((e) => ({
-          farmaco_id: e.farmaco.id,
-          data: e.dateStr,
-          dose_numero: e.orario.dose_numero,
-        }));
-
-      await repo.setProfiloAttivoConCleanup(profilo.id, logsToDelete);
-
-      const profiliAggiornati = getState().profili.map((p) => ({
-        ...p,
-        attivo: p.id === profilo.id ? 1 : 0,
-      }));
-
-      dispatch({
-        type: 'APPLY_CAMBIO_PROFILO',
-        payload: {
-          profiloAttivo: { ...profilo, attivo: 1 },
-          profili: profiliAggiornati,
-          plan: newPlan,
-          lastBuiltForDay: selectToday(getState()),
-        },
-      });
-      maybeReschedule(getState()); // §6.126 trigger 4 (cambioProfilo)
-      return { ok: true };
-    } catch (err) {
-      dispatch({
-        type: 'SET_ERROR',
-        payload: {
-          kind: 'repo',
-          severity: err?.severity ?? 'error',
-          code: err?.code,
-          message: err?.message ?? 'Errore nel cambio profilo',
-        },
-      });
-      return { ok: false };
+      await scrivi();
+    } catch {
+      return { ok: false, testo: testoProfiloNonRiuscito({ azione, causa: 'telefono' }) };
     }
+    const adesso = getState();
+    dispatch({
+      type: 'APPLY_CAMBIO_PROFILO',
+      payload: {
+        profiloAttivo: profilo,
+        profili: adesso.profili.map((p) => (p.id === profilo.id ? { ...p, ...profilo } : { ...p, attivo: 0 })),
+        ...pianoSubito({ profilo, farmaci: adesso.farmaci, orari: adesso.orari }),
+      },
+    });
+    for (const c of cambi) {
+      const superata = firmaOrari(c.prima);
+      dimenticaOre(c.farmacoId, (firma) => firma === superata);
+    }
+    mostraAvvisoOrari(cambi);
+    return { ok: true };
+  }
+
+  async function cambiaProfilo(profilo) {
+    return cambiaOreDelProfilo({
+      profilo: { ...profilo, attivo: 1 },
+      scrivi: () => repo.setProfiloAttivoConCleanup(profilo.id, []),
+      azione: 'Attiva',
+    });
   }
 
   // ----------------------------------------------------------
@@ -1357,42 +1463,21 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     // AMB-8b.E: strip `attivo` from patch. Destructuring with rest
     // handles both "attivo present" and "attivo absent" cleanly.
     const { attivo: _drop, ...safePatch } = patch;
+    // The hours of the profile in use are the hours of the doses of today.
+    const { profiloAttivo } = getState();
+    if (profiloAttivo && id === profiloAttivo.id) {
+      return cambiaOreDelProfilo({
+        profilo: { ...profiloAttivo, ...safePatch },
+        scrivi: () => repo.updateProfilo(id, safePatch),
+        azione: 'Salva',
+      });
+    }
     try {
       await repo.updateProfilo(id, safePatch);
-      const state = getState();
-      const profiliAggiornati = state.profili.map((p) =>
+      const profiliAggiornati = getState().profili.map((p) =>
         p.id === id ? { ...p, ...safePatch } : p
       );
       dispatch({ type: 'SET_PROFILI', payload: profiliAggiornati });
-
-      // Mirror active-profile field + rebuild plan if the edited
-      // profilo is the currently active one (§6.64 reactive rebuild).
-      //
-      // §6.102 (CP6 Sessione 8d-A-continue, §6.95 preventive retrofit,
-      // AMB-8d.D proactive coherence defence): feed the fresh profilo
-      // directly to rebuildPlanFromFresh to bypass stateRef lag.
-      // AppContext updates stateRef in a useEffect that runs one tick
-      // AFTER the dispatch below; invoking the no-arg `rebuildPlan()`
-      // here would read `state.profiloAttivo` stale (pre-edit
-      // ora_colazione/pranzo/cena), producing a plan with outdated
-      // timings until the next app reload. The same coherence issue
-      // was fixed reactively for the farmaci thunks in 8c-2 CP6
-      // (§6.95 hotfix); here it is applied proactively.
-      //
-      // Prompt §11 referenced "APPLY_CAMBIO_PROFILO" imprecisely —
-      // the dispatch below is SET_PROFILO_ATTIVO (APPLY_CAMBIO_PROFILO
-      // lives in `cambiaProfilo`, a separate flow with its own plan
-      // path via `ricalcolaPianoDaProfilo`).
-      if (state.profiloAttivo && id === state.profiloAttivo.id) {
-        const nuovoProfiloAttivo = { ...state.profiloAttivo, ...safePatch };
-        dispatch({
-          type: 'SET_PROFILO_ATTIVO',
-          payload: nuovoProfiloAttivo,
-        });
-        await rebuildPlanFromFresh({ profilo: nuovoProfiloAttivo });
-      }
-
-      maybeReschedule(getState()); // §6.126 trigger 5.2 (updateProfilo)
       return { ok: true };
     } catch (err) {
       dispatch({
@@ -1450,32 +1535,18 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // Soft-delete invariant (§6.67): deleteFarmaco sets attivo=0, and its rows and
   // its log stay. The list on screen holds the active ones only.
 
-  // §6.102 (CP6 Sessione 8d-A-continue): signature generalized from
-  // `{farmaci, orari}` (both required) to `{profilo?, farmaci?, orari?}`
-  // (all optional, stateRef fallback) to enable proactive coherence
-  // defence for updateProfilo (§6.95 pattern, AMB-8d.D). The reread of the
-  // list passes `{farmaci, orari}`, and `vale`: false when a save, or a newer
-  // list, has made them old by the time the log is read.
-  async function rebuildPlanFromFresh({ profilo, farmaci, orari, vale = () => true } = {}) {
-    const state = getState();
-    const targetProfilo = profilo ?? state.profiloAttivo;
-    if (!targetProfilo) return;
-    const targetFarmaci = farmaci ?? state.farmaci;
-    const targetOrari = orari ?? state.orari;
-    const today = selectToday(state);
+  // The plan of a list just read. `vale`: false when a save, or a newer list, has
+  // made it old by the time the log is read. The profile is the one of then: it may
+  // have changed in the meantime.
+  async function rebuildPlanFromFresh({ farmaci, orari, vale }) {
+    const today = selectToday(getState());
     const startDate = addDays(today, -PLAN_DAYS_BEFORE);
     const endDate = addDays(today, PLAN_DAYS_AFTER);
     const { logAssunzioni, preseUscite } = await leggiRegistro(startDate, endDate);
-    if (!vale()) return;
+    const { profiloAttivo: profilo } = getState();
+    if (!vale() || !profilo) return;
     raccogliStatoCopia({ dispatch, repo });
-    const plan = buildMultiDayPlan({
-      profilo: targetProfilo,
-      farmaci: targetFarmaci,
-      orari: targetOrari,
-      logAssunzioni,
-      startDate,
-      numDays: PLAN_TOTAL_DAYS,
-    });
+    const plan = costruisciPiano({ profilo, farmaci, orari, logAssunzioni, today });
     dispatch({
       type: 'REBUILD_PLAN',
       payload: { plan, lastBuiltForDay: today, preseUscite },
@@ -1495,12 +1566,28 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     const stato = getState();
     const farmaci = stato.farmaci ?? [];
     const segno = invio ?? { id: defaultNewId(), n: 1 };
+    const { profiloAttivo: profilo } = stato;
+    const diPrima = farmaci.find((f) => f.id === id);
+    const righeDiPrima = (stato.orari ?? []).filter((o) => o.farmaco_id === id);
     // What the form does not show stays as it is.
-    const farmaco = { ...farmaci.find((f) => f.id === id), ...farmacoData, attivo: 1 };
-    const righe = Array.isArray(orari) ? orari : (stato.orari ?? []).filter((o) => o.farmaco_id === id);
+    const farmaco = { ...diPrima, ...farmacoData, attivo: 1 };
+    const righe = Array.isArray(orari) ? orari : righeDiPrima;
     const scheda = schede.get(segno.id) ?? { noti: farmaci.map((f) => f.id), nomi: [] };
     scheda.nomi = [...scheda.nomi.filter((n) => n !== farmaco.nome), farmaco.nome];
     schede.set(segno.id, scheda);
+
+    // SENTINEL_FO_CAMBIO_DEL_FARMACO -- a farmaco of the list: what the change keeps of
+    // today, before it leaves. A new one has nothing to keep.
+    const tieni = (dopo) => preparaCambi([{ prima: { farmaco: diPrima, orari: righeDiPrima, profilo }, dopo }]);
+    let cambio;
+    if (diPrima && profilo) {
+      const { causa, cambi } = tieni({ farmaco, orari: righe, profilo });
+      if (causa !== null) {
+        const detto = { esito: forseGiaScritto(segno.id) ? ESITI_SALVA.NON_SI_SA : ESITI_SALVA.NON_SALVATO, causa, motivo: null };
+        return { ok: false, ...detto, testo: testoSalvaNonRiuscito(detto) };
+      }
+      [cambio] = cambi;
+    }
 
     const inviataMs = Date.now();
     salvataggi += 1;
@@ -1524,14 +1611,13 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
           stato: STATI_INCERTO.ATTESA,
         };
         impostaIncerti([...incerti.filter((r) => r.codice !== segno.id), record]);
+        cambiInDubbio.set(segno.id, cambio);
       }
       seguiIlFallimento(err, fatti, segno.id);
       // SENTINEL_FO_DUBBIO_DI_PRIMA -- this "Salva" did not leave, but an earlier
       // one of the same form did and may have been written: "Non salvato" would
       // send the person to add the farmaco a second time.
-      const forseScritto = incerti.some(
-        (r) => r.codice === segno.id && [STATI_INCERTO.ATTESA, STATI_INCERTO.SALVATO].includes(r.stato)
-      );
+      const forseScritto = forseGiaScritto(segno.id);
       const detto = fatti.causa === 'offline' && forseScritto
         ? { ...fatti, esito: ESITI_SALVA.NON_SI_SA }
         : fatti;
@@ -1540,6 +1626,16 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
 
     salvataggi += 1;
     const salvato = scritto.farmaco;
+    cambiInDubbio.delete(segno.id);
+    if (cambio) {
+      // SENTINEL_FO_ORE_CONFERMATE -- the hours are the ones of the schedule as the Mini
+      // wrote it. The ones of before go with it, unless the copy on the phone still
+      // holds the schedule of before: without the Mini the plan is built from there.
+      const scritte = { farmaco: salvato, orari: scritto.orari, profilo };
+      if (firmaOrari(scritte) !== cambio.firma) cambio = tieni(scritte).cambi?.[0] ?? cambio;
+      const { firma: confermata } = cambio;
+      if (scritto.copia !== false) dimenticaOre(salvato.id, (firma) => firma !== confermata);
+    }
     // SENTINEL_FO_DUBBIO_SUPERATO -- the person has saved it: what an earlier
     // record said of this form, or of this farmaco, or "va aggiunto di nuovo" for
     // this name, would now send them to do it twice.
@@ -1557,8 +1653,16 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       conLui.filter((f) => f.attivo !== 0),
       [...(adesso.orari ?? []).filter((o) => o.farmaco_id !== salvato.id), ...scritto.orari]
     );
+    if (cambio) mostraAvvisoOrari([cambio]);
     rileggiElenco();
     return { ok: true, id: salvato.id };
+  }
+
+  /** An earlier "Salva" of this form left, and may have been written. */
+  function forseGiaScritto(codice) {
+    return incerti.some(
+      (r) => r.codice === codice && [STATI_INCERTO.ATTESA, STATI_INCERTO.SALVATO].includes(r.stato)
+    );
   }
 
   async function addFarmaco(farmacoData, orari, invio) {
@@ -1597,10 +1701,9 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   // the id from the drawer context — so centralising the resolution
   // here avoids pushing selector knowledge to consumers.
   //
-  // Return contract: {ok: true} on success, {ok: false} on unresolved
-  // id. cambiaProfilo itself has no explicit return; the wrapper adds
-  // one for uniformity with add/update/delete thunks (callers can rely
-  // on `if (result?.ok)` across all profili CRUD thunks).
+  // SENTINEL_FO_ATTIVA_DICE_IL_VERO -- the outcome is the one of the change: {ok: true},
+  // or {ok: false, testo} with the reason the form shows; {ok: false} on an unresolved
+  // id. The page timers follow the plan from the effect of AppContext.
   async function attivaProfilo(id) {
     const profilo = selectProfiloById(getState(), id);
     if (profilo == null) {
@@ -1615,15 +1718,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       });
       return { ok: false };
     }
-    await cambiaProfilo(profilo);
-    // §6.126 trigger 5.7 (attivaProfilo) — Q2=A: explicit reschedule
-    // here in addition to cambiaProfilo's own (trigger 4). The double
-    // call on the wrapper path is accepted by AMB-9.E' (sincrona
-    // idempotente cancel-then-rebuild atomico): two consecutive sync
-    // executions cannot leak timers (JS single-threaded; cancelAll
-    // empties the Map before each rebuild loop).
-    maybeReschedule(getState());
-    return { ok: true };
+    return cambiaProfilo(profilo);
   }
 
   // §6.142 — scheduleTestDose: smoke test thunk per validazione runtime
@@ -1812,9 +1907,12 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
       // semantically stale — its entryKey no longer resolves).
       dispatch({ type: 'DISMISS_PROMPT' });
       // S2a: the outcomes go with the data they were about. So do the saves whose
-      // outcome was not known.
+      // outcome was not known, and the hours a change had kept.
       esiti.sostituisci({});
       dimenticaIncerti(() => true);
+      cambiInDubbio.clear();
+      svuotaOreTenute();
+      chiudiAvvisoOrari();
       await init();
       return { ok: true };
     } catch (err) {
@@ -1858,6 +1956,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
     deleteFarmaco,
     hoLettoSalvataggio,
     rileggiSalvataggi,
+    chiudiAvvisoOrari,
     presa,
     salta,
     sospendi,

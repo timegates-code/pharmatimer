@@ -3,6 +3,14 @@ import { useAppContext } from '../../state/AppContext.jsx';
 import { selectProfili, selectProfiloById } from '../../state/selectors.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useModalA11y } from '../../hooks/useModalA11y.js';
+import {
+  ATTIVA_AZIONE,
+  ATTIVA_IN_CORSO,
+  ATTIVA_PRIMA_SALVA,
+  SALVA_AZIONE,
+  SALVA_IN_CORSO,
+  testoProfiloNonRiuscito,
+} from '../../utils/testi.js';
 import ConfirmModal from '../shared/ConfirmModal.jsx';
 
 // ============================================================
@@ -209,6 +217,7 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
   const { state, actions } = useAppContext();
   const titleId = useId();
   const warningId = useId();
+  const primaSalvaId = useId();
 
   const initial = useMemo(() => {
     if (mode === 'edit' && editingId != null) {
@@ -232,6 +241,12 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
 
   const [form, setForm] = useState(initial);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  // SENTINEL_FO_PROFILO_AL_LAVORO -- "Salva" or "Attiva" on its way: the buttons are
+  // off (two taps on "Salva" of a new profile made two profiles), and the form does
+  // not close. The ref is for Escape: the trap is built once, when the form opens.
+  const [inCorso, setInCorso] = useState(null);
+  const alLavoro = useRef(false);
+  const [nonRiuscito, setNonRiuscito] = useState(null);
   // 8d-B CP2 (§6.105): ref to the Elimina button so ConfirmModal restores
   // focus there on dismiss (Annulla / Escape / backdrop). Without this
   // ref, useModalA11y falls back to document.body — observed regression
@@ -247,6 +262,7 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
   function updateField(name, value) {
     setForm((f) => ({ ...f, [name]: value }));
     setDirty(true);
+    setNonRiuscito(null);
   }
 
   function handleAnnulla() {
@@ -256,15 +272,25 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
     onClose();
   }
 
-  async function handleSalva() {
-    const result =
-      mode === 'create'
-        ? await actions.addProfilo(form)
-        : await actions.updateProfilo(editingId, form);
-    // On failure the thunk dispatched SET_ERROR; the drawer stays open
-    // so the user can retry or Annulla without losing typed data.
+  /**
+   * "Salva" and "Attiva". When it does not go through the drawer stays open, with
+   * what was typed, and says why until the person changes something or tries again.
+   */
+  async function esegui(azione, thunk) {
+    alLavoro.current = true;
+    setInCorso(azione);
+    setNonRiuscito(null);
+    const result = await thunk();
+    alLavoro.current = false;
+    setInCorso(null);
     if (result?.ok) onClose();
+    else setNonRiuscito(result?.testo ?? testoProfiloNonRiuscito({ azione }));
   }
+
+  const handleSalva = () => esegui(SALVA_AZIONE, () => (
+    mode === 'create' ? actions.addProfilo(form) : actions.updateProfilo(editingId, form)
+  ));
+  const handleAttiva = () => esegui(ATTIVA_AZIONE, () => actions.attivaProfilo(editingId));
 
   const allFilled =
     form.nome_profilo.trim().length > 0 &&
@@ -299,7 +325,15 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
     labelId: titleId,
     describedById: hasOrderWarning ? warningId : undefined,
     triggerRef,
+    escapeDeactivates: () => !alLavoro.current,
   });
+
+  const lavora = inCorso !== null;
+  // SENTINEL_FO_ATTIVA_PRIMA_SALVA -- decision 2 of the evening of 2026-12-31: "Attiva"
+  // uses the hours that are saved, and the ones just typed would be lost in silence.
+  const primaSalva = mode === 'edit' && !isProfiloAttivo && isDirty;
+  // Text of 16 px, buttons of 48 px at least and 16 px apart (F1 section 5).
+  const misura = { minHeight: 48, fontSize: 16 };
 
   return (
     <div
@@ -312,7 +346,7 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
         // by design. Users must resolve dirty via Annulla/Salva first.
         // Backdrop-click then closes on non-dirty state (convenience
         // affordance) and is a no-op on dirty (anti-accidental-dismiss).
-        if (e.target === e.currentTarget && !isDirty) handleAnnulla();
+        if (e.target === e.currentTarget && !isDirty && !lavora) handleAnnulla();
       }}
     >
       <div
@@ -409,13 +443,20 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
           </p>
         )}
 
-        <footer className="flex flex-col gap-2 mt-4">
-          <div className="flex gap-2">
+        <footer className="flex flex-col mt-4" style={{ gap: 16 }}>
+          {nonRiuscito && (
+            <p role="alert" style={{ color: t.red, fontSize: 16, lineHeight: 1.4 }}>
+              {nonRiuscito}
+            </p>
+          )}
+          <div className="flex" style={{ gap: 16 }}>
             <button
               type="button"
               onClick={handleAnnulla}
-              className="flex-1 py-3 rounded-xl text-sm font-semibold border"
+              disabled={lavora}
+              className="flex-1 py-3 rounded-xl font-semibold border disabled:opacity-50"
               style={{
+                ...misura,
                 background: t.modalBg,
                 color: t.textPrimary,
                 borderColor: t.tapBd,
@@ -426,34 +467,40 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
             <button
               type="button"
               onClick={handleSalva}
-              disabled={!canSave}
-              className="flex-1 py-3 rounded-xl text-sm font-semibold disabled:opacity-50"
+              disabled={!canSave || lavora}
+              className="flex-1 py-3 rounded-xl font-semibold disabled:opacity-50"
               style={{
+                ...misura,
                 background: t.blue,
                 color: '#fff',
               }}
             >
-              Salva
+              {inCorso === SALVA_AZIONE ? SALVA_IN_CORSO : SALVA_AZIONE}
             </button>
           </div>
 
+          {primaSalva && (
+            <p id={primaSalvaId} style={{ color: t.textPrimary, fontSize: 16, lineHeight: 1.4 }}>
+              {ATTIVA_PRIMA_SALVA}
+            </p>
+          )}
           {mode === 'edit' && (
-            <div className="flex gap-2">
+            <div className="flex" style={{ gap: 16 }}>
               {!isProfiloAttivo && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const result = await actions.attivaProfilo(editingId);
-                    if (result?.ok) onClose();
-                  }}
-                  className="flex-1 py-3 rounded-xl text-sm font-semibold border"
+                  onClick={handleAttiva}
+                  disabled={primaSalva || lavora}
+                  aria-describedby={primaSalva ? primaSalvaId : undefined}
+                  className="flex-1 py-3 rounded-xl font-semibold border disabled:opacity-50"
                   style={{
+                    ...misura,
                     background: t.modalBg,
                     color: t.green,
                     borderColor: t.green,
                   }}
                 >
-                  Attiva
+                  {inCorso === ATTIVA_AZIONE ? ATTIVA_IN_CORSO : ATTIVA_AZIONE}
                 </button>
               )}
               {/* §6.86.2: span wrapper exposes tooltip when button is disabled.
@@ -471,10 +518,11 @@ function ProfiloDrawer({ mode, editingId, onClose, setDirty, triggerRef, theme: 
                 <button
                   ref={deleteTriggerRef}
                   type="button"
-                  disabled={isProfiloAttivo}
+                  disabled={isProfiloAttivo || lavora}
                   onClick={() => setDeleteConfirmOpen(true)}
-                  className="w-full py-3 rounded-xl text-sm font-semibold border disabled:opacity-50"
+                  className="w-full py-3 rounded-xl font-semibold border disabled:opacity-50"
                   style={{
+                    ...misura,
                     background: t.modalBg,
                     color: t.red,
                     borderColor: t.red,

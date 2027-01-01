@@ -149,7 +149,7 @@ describe('FarmaciTab — CP3 drawer + form', () => {
 // ============================================================
 
 describe('FarmaciTab — CP4 sezione Orari', () => {
-  it('cambio dosi_giornaliere 1→3 aggiunge 2 righe con defaults (ancora=colazione, offset=0)', async () => {
+  it('cambio dosi_giornaliere 1→3 aggiunge 2 righe senza ora: la sceglie la persona', async () => {
     const user = userEvent.setup();
     renderWithProvider(<FarmaciTab />, {
       stateOverrides: {
@@ -169,16 +169,16 @@ describe('FarmaciTab — CP4 sezione Orari', () => {
     const dosi = screen.getByLabelText('Dosi giornaliere');
     fireEvent.change(dosi, { target: { value: '3' } });
 
-    // Ora 3 righe, le nuove con defaults (select = 'colazione', offset = 0).
+    // Ora 3 righe, le nuove senza ora (decisione 4 del 31/12/2026).
     expect(screen.getByTestId('orario-row-0')).toBeInTheDocument();
     expect(screen.getByTestId('orario-row-1')).toBeInTheDocument();
     expect(screen.getByTestId('orario-row-2')).toBeInTheDocument();
 
     const row2 = screen.getByTestId('orario-row-2');
     const ancoraSelect = within(row2).getByLabelText('Rispetto a');
-    expect(ancoraSelect).toHaveValue('colazione');
-    const offsetInput = within(row2).getByLabelText('Offset (min)');
-    expect(offsetInput).toHaveValue(0);
+    expect(ancoraSelect).toHaveValue('');
+    expect(within(row2).queryByLabelText('Offset (min)')).not.toBeInTheDocument();
+    expect(within(row2).queryByLabelText('Orario')).not.toBeInTheDocument();
   });
 
   it('cambio dosi_giornaliere 3→1 rimuove 2 righe con banner role="status" + undo ripristina', async () => {
@@ -194,9 +194,11 @@ describe('FarmaciTab — CP4 sezione Orari', () => {
     await user.click(screen.getByLabelText('Fisso'));
 
     const dosi = screen.getByLabelText('Dosi giornaliere');
-    // Porta a 3.
+    // Porta a 3, e sceglie le ore: una riga mai scritta non si tiene da parte.
     fireEvent.change(dosi, { target: { value: '3' } });
-    expect(screen.getByTestId('orario-row-2')).toBeInTheDocument();
+    ['pranzo', 'cena'].forEach((ancora, i) => fireEvent.change(
+      within(screen.getByTestId(`orario-row-${i + 1}`)).getByLabelText('Rispetto a'), { target: { value: ancora } },
+    ));
 
     // Torna a 1 → banner + solo row-0 resta.
     fireEvent.change(dosi, { target: { value: '1' } });
@@ -275,7 +277,7 @@ describe('FarmaciTab — CP5 delete + data_fine-past', () => {
     // ConfirmModal open con copy §6.67.
     const confirm = screen.getByTestId('confirm-modal');
     expect(within(confirm).getByText(/Pantorc 40mg/i)).toBeInTheDocument();
-    expect(within(confirm).getByText(/log storico/i)).toBeInTheDocument();
+    expect(within(confirm).getByText(/resta sul Mini/)).toBeInTheDocument();
 
     // Conferma: click sul bottone "Elimina" dentro il modal.
     await user.click(within(confirm).getByRole('button', { name: /^elimina$/i }));
@@ -295,6 +297,10 @@ describe('FarmaciTab — CP5 delete + data_fine-past', () => {
     renderWithProvider(<FarmaciTab />, {
       stateOverrides: {
         farmaci: buildFarmaci(),
+        // Senza i suoi orari la scheda non si salverebbe: li chiede.
+        orari: [480, 1200].map((offset_minuti, i) => ({
+          id: i + 1, farmaco_id: 3, dose_numero: i + 1, offset_minuti, ancora_riferimento: 'assoluto', descrizione_momento: null,
+        })),
         profili: [buildProfiloAttivo()],
       },
       actions: { updateFarmaco },
@@ -309,16 +315,16 @@ describe('FarmaciTab — CP5 delete + data_fine-past', () => {
     expect(drawer).toBeInTheDocument();
 
     const dataFine = within(drawer).getByLabelText('Data fine');
-    fireEvent.change(dataFine, { target: { value: '2020-01-01' } });
+    fireEvent.change(dataFine, { target: { value: '2025-06-01' } });
 
     // Tap Salva.
     await user.click(within(drawer).getByRole('button', { name: /^salva$/i }));
 
     // ConfirmModal open con copy §6.68.
     const confirm = screen.getByTestId('confirm-modal');
-    expect(within(confirm).getByText(/2020-01-01/)).toBeInTheDocument();
-    expect(within(confirm).getByText(/scompariranno/i)).toBeInTheDocument();
-    expect(within(confirm).getByText(/log storici/i)).toBeInTheDocument();
+    expect(within(confirm).getByText(/finisce il 1 giugno 2025, che è già passato/)).toBeInTheDocument();
+    expect(within(confirm).getByText(/spariscono da Oggi/)).toBeInTheDocument();
+    expect(within(confirm).getByText(/resta sul Mini/)).toBeInTheDocument();
 
     // Conferma.
     await user.click(within(confirm).getByRole('button', { name: /^conferma$/i }));
@@ -327,7 +333,7 @@ describe('FarmaciTab — CP5 delete + data_fine-past', () => {
     expect(updateFarmaco).toHaveBeenCalledTimes(1);
     const [idArg, patchArg, orariArg] = updateFarmaco.mock.calls[0];
     expect(idArg).toBe(3);
-    expect(patchArg).toMatchObject({ data_fine: '2020-01-01' });
+    expect(patchArg).toMatchObject({ data_fine: '2025-06-01' });
     expect(Array.isArray(orariArg)).toBe(true);
 
     // Drawer chiuso.

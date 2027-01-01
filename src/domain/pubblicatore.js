@@ -52,6 +52,9 @@ export function oraRicalcolataAlSecondo(valore) {
 function pubblicabile(entry) {
   if (!entry || (entry.stato !== 'prevista' && entry.stato !== 'ricalcolata')) return false;
   if (entry.orario_non_risolvibile === true) return false;
+  // SENTINEL_FO_TOLTA_SENZA_PROMEMORIA -- 1f of 2026-12-31: a dose taken away from the
+  // schedule can only be registered, and nobody is reminded to take it.
+  if (entry.tolta === true) return false;
   return entry.farmaco != null && entry.orario != null;
 }
 

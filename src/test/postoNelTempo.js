@@ -16,6 +16,7 @@ import { createActions } from '../state/actions.js';
 import { reducer, initialState } from '../state/reducer.js';
 import { selectDosiCheAspettano, selectStatiCard, selectToday } from '../state/selectors.js';
 import { bersaglioDi, chiaveEsito, presaNellEsito, valoriDellaDose } from '../domain/esitoRegistrazione.js';
+import { dado } from './dado.js';
 
 export const IERI = '2026-12-29';
 export const OGGI = '2026-12-30';
@@ -226,15 +227,6 @@ export const SCHEMI_A_INTERVALLO = [
   ['a orari scelti', 'intervallo', ['12:30', '20:30', '23:30']],
   ['ogni 12 ore', 'intervallo', ['08:00', '20:00']],
 ];
-
-/** The same numbers at every run: a sequence that fails is found again. */
-function dado(seme) {
-  let s = seme;
-  return (n) => {
-    s = (s * 48271) % 2147483647;
-    return s % n;
-  };
-}
 
 /** What must hold now. Returns the first thing that does not, or null. */
 function controlla(w, carte) {

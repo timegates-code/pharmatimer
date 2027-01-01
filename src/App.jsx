@@ -8,6 +8,7 @@ import UpdatePrompt from "./components/shared/UpdatePrompt.jsx";
 import ErrorSurface from "./components/shared/ErrorSurface.jsx";
 import ErrorAnnouncer from "./components/shared/ErrorAnnouncer.jsx";
 import Toast from "./components/shared/Toast.jsx";
+import FoglioOrariDiOggi from "./components/shared/FoglioOrariDiOggi.jsx";
 import OnboardingModal from "./components/onboarding/OnboardingModal.jsx";
 import LoginDialog from "./components/auth/LoginDialog.jsx";
 import { useTheme } from "./hooks/useTheme.js";
@@ -59,6 +60,7 @@ export default function App() {
       <LoginGate />
       <SessionExpiryGate />
       <AvvisoConflittoGate />
+      <FoglioOrariDiOggi />
       <Routes>
         <Route path="/" element={<Navigate to="/oggi" replace />} />
         <Route path="/oggi" element={<OggiView />} />
