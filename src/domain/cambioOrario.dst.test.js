@@ -17,7 +17,7 @@ describe('28 marzo 2027, torna l ora legale', () => {
       '2027-03-27 20:00 1', '2027-03-28 20:00 2', '2027-03-29 08:00 1',
     ]);
     expect(c.righe.map((r) => testoRigaCambio(fattiRigaCambio(r, '2027-03-27')))).toEqual([
-      'Oggi resta alle 20:00. Da lunedì 29 marzo alle 08:00.',
+      'Oggi resta alle 20:00. Da lunedì 29 marzo alle 08:00.', 'Domani resta alle 20:00. Da lunedì 29 marzo alle 08:00.',
     ]);
   });
 });

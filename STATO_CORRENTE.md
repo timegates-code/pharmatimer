@@ -3,11 +3,11 @@
 Prima del taglio del 2026-10-24: `git show de0a538:STATO_CORRENTE.md`.
 Voci chiuse: `docs/chiuse-stato.tsv`, una riga per voce con la sua sezione.
 
-## Ultima sessione -- pt-difetti2b e pt-difetti2c, la fine di farmaci e orari
-2027-01-01, un commit: chiusa la voce 14, con le cause 7 e 14, le decisioni 8 e
-9 e le correzioni dopo le prove in un browser. Niente deploy: sul Mini resta
-`d1506fe`. Prossimo scope: la voce 15. Piano, fermate e chiusure in
-`~/pt-uscite/`: `pt-f1-difetti2.md`, `pt-{fermata,chiusura}-difetti2{b,c}.md`.
+## Ultima sessione -- pt-difetti3, quello che si vede e vero
+2027-01-01, un commit: della voce 15 fatte le cause 6 e 10, e il foglio dopo un
+cambio di orari dice anche i giorni dopo; decisioni 1-7 dell'1/1. Niente deploy:
+sul Mini resta `d1506fe`. Prossimo scope: la causa 5, cominciando dal suo piano.
+Chiusura, push e riepilogo in `~/pt-uscite/`: `pt-*-difetti3.md`.
 
 ## In esercizio
 - 28/12, 21:55: `d1506fe`, bundle `index-B6Jklqbw`. Ritorno, se servisse:
@@ -29,7 +29,7 @@ prese vere: cause di `~/pt-uscite/pt-fase1-difetti-20261230.md`.
    reali dalla presa contro 450, e col canale anche ad app chiusa. Oggi
    irraggiungibile: **va chiuso prima che entri un farmaco a intervallo con
    un minimo.** Rimedio non deciso; la sonda diventa un pin, rosso prima.
-15. [aperta] **Quello che si vede e vero**: cause 5, 6 e 10.
+15. [aperta] **Quello che si vede e vero**: resta la causa 5.
 16. [aperta] **Il calcolo delle ore**: cause 8, 9, 15, 16, 17 e resto della 1.
     Prima del primo farmaco a intervallo: fino ad allora nessuno vero.
 17. [aperta] **Telefono e Mini**: cause 12 e 13.

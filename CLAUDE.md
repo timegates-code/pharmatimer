@@ -416,6 +416,10 @@ Il perno e la **catena repository**, in `src/data/repository/`:
   `DB_VERSION 5`.
 - `ApiRepository.js` -- FastAPI via `apiClient.js`. Per composizione tiene un
   LocalRepository come delegate per profili e impostazioni.
+- `ApiRepositoryElenchi.js` -- estende ApiRepository, che e bloccato, e ne rifa
+  le sole quattro letture di elenchi: un 2xx che non si legge vale come il Mini
+  che non risponde, `DB_UNAVAILABLE`, mai come un elenco vuoto (causa 6,
+  2027-01-01). Tutto il resto e ereditato, e passa da quelle.
 - `salvaFarmacoMini.js` -- un farmaco coi suoi orari in UNA richiesta, che il
   Mini scrive tutto o niente (causa 4, 2026-12-31). Sta accanto ad
   ApiRepository, che e bloccato, e ne usa le conversioni senza cambiarle. Lo
@@ -437,7 +441,7 @@ Il perno e la **catena repository**, in `src/data/repository/`:
   hot-swap. `shouldUseApiRepo()` e la fonte unica: `VITE_USE_API === "1"` a
   build, oppure `localStorage['pharmatimer.useApiRepo'] === "1"` con reload.
   Flag spento: LocalRepository nudo. Flag acceso:
-  `SyncRepository(ApiRepository(local), local)`, con UNA sola
+  `SyncRepository(ApiRepositoryElenchi(local), local)`, con UNA sola
   LocalRepository condivisa fra delegate e specchio.
 
 Dominio puro, `src/domain/`: `planBuilder` (piano multi-giorno), `recalc`

@@ -37,7 +37,7 @@
  * Distances are counted in REAL minutes, the pairs on the wall clock.
  */
 
-import { addDays, parseIsoDateTime, timeToMinutes, wallToInstant } from '../utils/time.js';
+import { addDays, localDateStr, parseIsoDateTime, timeToMinutes, wallToInstant } from '../utils/time.js';
 import { isExtendedInterval } from './extendedFrequency.js';
 import { dosiNaturali, giorniTenuti, oraDelLog } from './planBuilder.js';
 import { firmaOrari } from './firmaOrari.js';
@@ -65,20 +65,21 @@ const STATI_CHIUSI = Object.freeze(['presa', 'saltata', 'sospesa']);
  */
 
 /**
- * @typedef {object} RigaDelCambio  what a dose of today does that the new schedule
- *   does not say; for the specific dates, of any day
+ * @typedef {object} RigaDelCambio  what a dose, from today on, does that the new schedule
+ *   does not say
  * @property {'resta'|'registrata'|'tolta'|'aggiunta'} tipo
  *   resta: still at its old hour. registrata: registered, or declared, and at the
- *   new hour there is no other. tolta: gone from the schedule, and not registered.
- *   aggiunta: an hour written for today where nobody is
- * @property {{giorno: string, ora: string}|null} dose where it is; null: aggiunta
+ *   new hour there is no other. tolta: of today, gone from the schedule, and not
+ *   registered. aggiunta: an hour written where nobody is
+ * @property {{giorno: string, ora: string}|null} dose where its card is; null: aggiunta
  * @property {string} [stato] of a registrata: 'presa', 'saltata', 'sospesa', or
  *   'da_chiarire' for one declared and not registered; `presaAlle` 'HH:MM'
  * @property {{giorno: string, ora: string}|null} nuova the hour written
  * @property {boolean} manca at the hour written, still to come, there is no dose
  * @property {'passata'|'vicina'} [perche] of an aggiunta; 'vicina' of a resta too
  * @property {string} [vicina] the hour of the dose it is too close to
- * @property {string|null} dal the first day after today with a dose at that hour
+ * @property {string|null} dal the first day with a dose at the hour written, after the one
+ *   where it is missing, or, when nothing is missing, after the one of the dose
  */
 
 const aDate = (farmaco) => farmaco.tipo_frequenza === 'fisso_date';
@@ -501,49 +502,54 @@ export function cambiaOrario({
   return { firma, uguale: false, giorni, righe };
 }
 
-/** What is left to say of a change, in order of hour (decision 7 of 2026-12-31). */
+/**
+ * What is left to say of a change, in order of hour (decision 7 of 2026-12-31): every dose
+ * that from today on does not follow the new hours, and not only the ones of today
+ * (2027-01-01). SENTINEL_QV_DA_OGGI_IN_AVANTI
+ */
 function righeDelCambio({ sistemate, nuove, assenti, risultato, farmaco, oggi, adessoMs }) {
   const date = aDate(farmaco);
   const eScritta = ({ giorno, ora }) => nuove.some((n) => n.vera && n.giorno === giorno && n.ora === ora);
-  const dal = (ora) => {
-    if (date) return null;
-    for (const [giorno, dosi] of risultato) if (giorno > oggi && dosi.some((d) => d.ora === ora)) return giorno;
-    return null;
-  };
+  // Past the days looked at nothing is kept: there every dose is where it is written. Before
+  // them no: one registered two days ago may still hold the place of one of today.
+  const ultimo = [...risultato.keys()].at(-1);
+  const oltre = (giorno) => giorno > ultimo;
+  const ce = ({ giorno, ora }) => oltre(giorno) || risultato.get(giorno)?.some((d) => d.ora === ora && !d.tolta) === true;
+  // With the dates there is no next time to say.
+  const dal = (ora, suo) => (date ? null : [...risultato.keys()].find((giorno) => giorno > suo && ce({ giorno, ora })) ?? null);
   const quella = ({ giorno, ora }) => ({ giorno, ora });
   const righe = [];
   for (const { v, n, resta, tolta, vicina } of sistemate) {
-    if (!resta) continue;
+    if (!resta || oltre(v.giorno)) continue;
     const registrata = v.chiusa || v.dichiarata;
     // The new hour is still to come, and nothing is there.
-    const manca = Boolean(n?.vera) && n.t > adessoMs && !risultato.get(n.giorno)?.some((d) => d.ora === n.ora && !d.tolta);
-    const comune = { t: v.t, dose: { giorno: v.giorno, ora: v.oraVera } };
+    const manca = Boolean(n?.vera) && n.t > adessoMs && !ce(n);
+    // SENTINEL_QV_DOVE_CADE -- the day its card is under: a late presa may have moved a dose
+    // of today past midnight, and "Oggi resta alle 02:00" was false.
+    const dose = { giorno: localDateStr(new Date(v.t)), ora: v.oraVera };
+    const comune = { t: v.t, dose };
     if (tolta && !manca) {
       if (v.giorno === oggi && !registrata) righe.push({ ...comune, tipo: 'tolta', nuova: null, manca, dal: null });
       continue;
     }
-    if (!(v.giorno === oggi || (manca && (date || n.giorno === oggi)))) continue;
-    Object.assign(comune, { nuova: quella(n), manca, dal: dal(n.ora) });
-    if (registrata) {
-      if (!manca) continue;
-      righe.push({
+    // SENTINEL_FO_MAI_IN_SILENZIO -- at an hour that is written for that day there is
+    // nothing to say, but for a dose written that will not be there.
+    const fuori = !registrata && dose.giorno >= oggi && !eScritta(v);
+    if (!manca && !fuori) continue;
+    // "Da ..." counts from the day of the one that is not there, or of this one.
+    Object.assign(comune, { nuova: quella(n), manca, dal: dal(n.ora, (manca ? n : dose).giorno) });
+    righe.push(registrata
+      ? {
         ...comune, tipo: 'registrata', stato: v.chiusa ? v.stato : 'da_chiarire',
         presaAlle: v.pillola === null ? null : hhmmDi(v.pillola),
-      });
-    } else if (manca || !eScritta(v)) {
-      // SENTINEL_FO_MAI_IN_SILENZIO -- at an hour that is written for that day there is
-      // nothing to say, but for a dose written that will not be there.
-      righe.push({
-        ...comune, tipo: 'resta',
-        ...(vicina ? { perche: 'vicina', vicina: vicina.ora } : {}),
-      });
-    }
+      }
+      : { ...comune, tipo: 'resta', ...(vicina ? { perche: 'vicina', vicina: vicina.ora } : {}) });
   }
   for (const { n, perche, vicina } of assenti) {
     // Nor when a dose is there at that very hour: one an earlier change had kept.
-    if (n.giorno !== oggi || risultato.get(oggi).some((d) => d.ora === n.ora && !d.tolta)) continue;
+    if (n.giorno < oggi || ce(n)) continue;
     righe.push({
-      t: n.t, tipo: 'aggiunta', dose: null, nuova: quella(n), manca: true, perche, dal: dal(n.ora),
+      t: n.t, tipo: 'aggiunta', dose: null, nuova: quella(n), manca: true, perche, dal: dal(n.ora, n.giorno),
       ...(vicina ? { vicina: vicina.ora } : {}),
     });
   }

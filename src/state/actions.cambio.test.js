@@ -117,6 +117,13 @@ describe('l avviso dopo un cambio (decisione 7)', () => {
     expect(w.stato().avvisoOrari).toBeNull();
   });
 
+  it('se a restare alla vecchia ora e solo la dose di domani, si apre e lo dice', async () => {
+    // SENTINEL_QV_PIN_AVVISO_DOMANI -- il rilievo della consulenza: la 16:30 presa alle 21:00, e alle 22:55 diventa 07:00.
+    const w = await dopo({ righe: fisse('16:30'), quando: '22:55', prese: { '16:30': '21:00' } }, [{ righe: fisse('07:00') }]);
+    expect(w.carte(DOMANI)).toEqual(['16:30 2 PRESA']);
+    expect(w.stato().avvisoOrari).toMatchObject([{ righe: [{ tipo: 'resta', dose: { giorno: DOMANI, ora: '16:30' }, dal: DOPODOMANI }] }]);
+  });
+
   it('se tutto segue gli orari nuovi non c e', async () => {
     const w = await dopo({ ...PRIMA, quando: '10:00' }, [{ righe: fisse('08:00', '21:00') }]);
     expect(w.stato().avvisoOrari).toBeNull();

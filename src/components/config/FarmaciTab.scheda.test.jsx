@@ -361,6 +361,15 @@ describe('le date che non compariranno in Oggi: si dice prima di salvare', () =>
     scrivi('Orario', '18:00', giorno(2));
     expect(dette()).toEqual(['La dose di oggi delle 18:00 non comparirà: la sua ora è già passata. Resta quella di oggi delle 20:00.']);
   });
+
+  it('di una dose di domani che resta alla vecchia ora parla il foglio, dopo: la scheda e quella di prima', async () => {
+    // SENTINEL_QV_PIN_SCHEDA_COM_ERA -- decisione 6 dell 1/1/2027. Le 14:00 di oggi sono gia passate.
+    vi.setSystemTime(al(OGGI, '15:00'));
+    await modifica(date([DOMANI, '01:00']));
+    scrivi('Data', OGGI, giorno(1));
+    scrivi('Orario', '14:00', giorno(1));
+    expect(dette()).toEqual([]);
+  });
 });
 
 describe('l inizio portato indietro', () => {

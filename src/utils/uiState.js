@@ -327,7 +327,7 @@ export function fattiDataMancante(d, oggiStr) {
 }
 
 /**
- * The facts of a line of the sheet "Gli orari di oggi" (utils/testi.js
+ * The facts of a line of the sheet after a change of hours (utils/testi.js
  * testoRigaCambio), with the days as a person calls them.
  * @param {import('../domain/cambioOrario.js').RigaDelCambio} r
  * @param {string} oggiStr 'YYYY-MM-DD'
@@ -338,6 +338,9 @@ export function fattiRigaCambio(r, oggiStr) {
     tipo: r.tipo,
     ora: dose?.ora ?? null,
     oggi: dose?.giorno === oggiStr,
+    giorno: ilGiorno((dose ?? nuova).giorno, oggiStr),
+    // To come, and its new hour is not of a day before it: "Domani resta ..." says it all.
+    davanti: Boolean(dose && nuova) && dose.giorno > oggiStr && nuova.giorno >= dose.giorno,
     delGiorno: dose ? delGiorno(dose.giorno, oggiStr) : null,
     stato: r.stato ?? null,
     presaAlle: r.presaAlle ?? null,

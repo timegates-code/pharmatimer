@@ -54,4 +54,16 @@ describe('repository factory toggle (par.22.90 sub-AMB O + EMP-1)', () => {
     expect(repo).toBeInstanceOf(SyncRepository);
     expect(repo._api).toBeInstanceOf(ApiRepository);
   });
+
+  // SENTINEL_QV_PIN_INDEX_ELENCHI -- decisione 1 dell'1/1/2027: una risposta che non si
+  // legge non e un elenco vuoto.
+  it.each([
+    ['la bandierina', () => localStorage.setItem('pharmatimer.useApiRepo', '1')],
+    ['la build del Mini', () => vi.stubEnv('VITE_USE_API', '1')],
+  ])('col Mini, acceso con %s, gli elenchi si leggono con ApiRepositoryElenchi', async (_come, accendi) => {
+    accendi();
+    const { getRepository } = await import('./index.js');
+    const { ApiRepositoryElenchi } = await import('./ApiRepositoryElenchi.js');
+    expect(getRepository()._api).toBeInstanceOf(ApiRepositoryElenchi);
+  });
 });

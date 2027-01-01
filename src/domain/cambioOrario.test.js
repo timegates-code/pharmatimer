@@ -39,7 +39,7 @@ describe('i casi: dosi, ore e numeri', () => {
   });
 });
 
-describe('che cosa dice il foglio «Gli orari di oggi»', () => {
+describe('che cosa dice il foglio «Da quando valgono gli orari nuovi»', () => {
   // SENTINEL_FO_PIN_FOGLIO -- i testi di F1, sezione 5. Un caso che manca non ha niente da dire.
   const DICE = {
     '1.': ['Oggi resta alle 08:00. Da domani alle 14:00.'],
@@ -103,18 +103,18 @@ describe('che cosa dice il foglio «Gli orari di oggi»', () => {
     // SENTINEL_FO_PIN_MAI_IN_SILENZIO -- i tre della consulenza, 31/12 alle 23:29: la dose di cui prende il posto e
     // ancora scritta per oggi, e il foglio taceva.
     ['la 23:00, al posto della 19:30 non registrata', '23:00', { righe: fisse('14:00', '19:30'), quando: '22:35', nonRegistrate: ['19:30'] },
-      fisse('23:00', '19:30'), 'Oggi resta alle 19:30. Da domani alle 23:00.'],
+      fisse('23:00', '19:30'), ['Oggi resta alle 19:30. Da domani alle 23:00.']],
     ['la 05:00, al posto della 23:00 di ieri non registrata', '05:00', {
       righe: fisse('09:00', '14:30', '19:30', '23:00'), quando: '00:05',
       registro: ['09:00', '14:30', '19:30'].map((ora, i) => rigaDelLog(IERI, i + 1, ora)),
-    }, fisse('09:00', '14:30', '05:00', '23:00'), "Quella di ieri resta alle 23:00: oggi alle 05:00 non ce n'è un'altra. Da domani alle 05:00."],
+    }, fisse('09:00', '14:30', '05:00', '23:00'), ["Quella di ieri resta alle 23:00: oggi alle 05:00 non ce n'è un'altra. Da domani alle 05:00."]],
     ['la 17:00, troppo vicina alla 11:00 presa tardi', '17:00', {
       righe: fisse('03:30', '06:30', '11:00', '21:30'), quando: '16:40', prese: { '11:00': '14:45' },
-    }, fisse('17:00', '06:30', '11:00', '21:30'), 'Oggi resta alle 21:30. Da domani alle 17:00.'],
-  ])('una dose scritta per oggi che non c e ha la sua riga: %s', (_nome, ora, prima, righe, riga_) => {
+    }, fisse('17:00', '06:30', '11:00', '21:30'), ['Oggi resta alle 21:30. Da domani alle 17:00.', "Domani c'è ancora quella delle 03:30."]],
+  ])('una dose scritta per oggi che non c e ha la sua riga: %s', (_nome, ora, prima, righe, dice) => {
     const { w, ultimo } = dopo(prima, [{ righe }]);
     expect(w.ore(OGGI).some((d) => d.startsWith(ora))).toBe(false);
-    expect(foglio(ultimo)).toEqual([riga_]);
+    expect(foglio(ultimo)).toEqual(dice);
   });
 
   it('anche se con lo stesso cambio la terapia finisce oggi, la dose che manca ha la sua riga', () => {
@@ -144,6 +144,84 @@ describe('che cosa dice il foglio «Gli orari di oggi»', () => {
       { righe: fisse('07:00', '20:00') },
     ]);
     expect(foglio(ultimo)).toEqual([]);
+  });
+});
+
+describe('il foglio dice anche le dosi dei giorni dopo', () => {
+  // SENTINEL_QV_PIN_FOGLIO_DOMANI -- 1/1/2027: fino ad allora diceva solo oggi. Le stesse condizioni,
+  // su tutti i giorni, nelle corse a caso.
+  const finisce = (giorno) => ({ data_fine: giorno });
+
+  it('domani resta alla vecchia ora, e la nuova comincia il giorno dopo', () => {
+    // La 16:30 di oggi presa alle 21:00: le 07:00 di domani sono a dieci ore, meno della meta di 24.
+    const { w, ultimo } = dopo({ righe: fisse('16:30'), quando: '22:55', prese: { '16:30': '21:00' } }, [{ righe: fisse('07:00') }]);
+    expect(w.ore(DOMANI)).toEqual(['16:30 2']);
+    expect(foglio(ultimo)).toEqual(['Domani resta alle 16:30. Da venerdì 15 gennaio alle 07:00.']);
+  });
+
+  it('una dose nuova che domani non c e: a quale e troppo vicina, e da quando comincia', () => {
+    const registro = [rigaDelLog(OGGI, 1, '06:00'), rigaDelLog(DOMANI, 1, '06:00', { ora_effettiva: `${OGGI}T19:02:00` })];
+    const { w, ultimo } = dopo({ righe: fisse('06:00'), quando: '19:55', registro }, [{ righe: [...fisse('06:00'), riga(2, '01:30')] }]);
+    expect(w.ore(DOMANI)).toEqual(['06:00 1']);
+    expect(foglio(ultimo)).toEqual([
+      'Quella delle 01:30 comincia venerdì 15 gennaio: oggi la sua ora è già passata.',
+      'Quella delle 01:30 comincia venerdì 15 gennaio: domani è troppo vicina a quella delle 19:02.',
+    ]);
+  });
+
+  it('se la terapia finisce domani: quella che non c e, e quella che c e ancora', () => {
+    const { w, ultimo } = dopo({ righe: fisse('22:00'), quando: '22:30', farmaco: finisce(DOMANI) }, [
+      { righe: fisse('08:00'), farmaco: finisce(DOMANI) }, { righe: fisse('08:00', '16:30'), farmaco: finisce(DOMANI) },
+    ]);
+    expect(w.ore(DOMANI)).toEqual(['22:00 3']);
+    expect(foglio(ultimo)).toEqual([
+      "Quella delle 16:30 oggi non c'è: la sua ora è già passata.",
+      "Quella di oggi è registrata alle 22:00: domani alle 08:00 non ce n'è un'altra.",
+      "Quella delle 16:30 domani non c'è: è troppo vicina a quella delle 22:00.",
+      "Domani c'è ancora quella delle 22:00.",
+    ]);
+  });
+
+  it('e di un giorno ancora dopo scrive la data', () => {
+    const { ultimo } = dopo({ righe: fisse('22:00'), quando: '18:00', farmaco: finisce(DOPODOMANI) }, [
+      { righe: fisse('08:00'), farmaco: finisce(DOPODOMANI) },
+    ]);
+    expect(foglio(ultimo)).toEqual(["Il 15 gennaio c'è ancora quella delle 22:00."]);
+  });
+
+  it('«Da ...» e dopo il giorno della riga: domani la 22:30 c e, e del 15 non lo dice', () => {
+    // SENTINEL_QV_PIN_DA_QUANDO -- l ultimo giorno la 21:30 resta per la fine, e ferma la 15:30 (correzione e).
+    const { w, ultimo } = dopo({ righe: fisse('10:30', '15:30', '21:30'), quando: '07:40', farmaco: finisce(DOPODOMANI) }, [
+      { righe: fisse('10:30', '01:00', '22:30'), farmaco: finisce(DOPODOMANI) },
+    ]);
+    expect(w.ore(DOMANI)).toEqual(['01:00 2', '10:30 1', '22:30 3']);
+    expect(foglio(ultimo)).toEqual([
+      "Quella del 15 gennaio resta alle 15:30: alle 22:30 non ce n'è un'altra.", "Il 15 gennaio c'è ancora quella delle 21:30.",
+    ]);
+  });
+
+  it('una dose registrata due giorni fa, che dopo tre cambi tiene il posto di una di oggi, ha la sua riga', () => {
+    // SENTINEL_QV_PIN_DUE_GIORNI_FA -- due cambi ieri e uno oggi: ognuno la porta avanti di undici ore.
+    const w = soloLaRegola({ righe: fisse('23:00'), ms: al(IERI, '08:00'), registro: [rigaDelLog('2027-01-11', 1, '23:00')] });
+    w.cambia({ righe: fisse('10:00') });
+    w.cambia({ righe: fisse('21:00') });
+    w.stato.ms = al(OGGI, '07:00');
+    const ultimo = w.cambia({ righe: fisse('08:00') });
+    expect(w.ore(OGGI)).toEqual([]);
+    expect(foglio(ultimo)).toEqual(["Quella dell'11 gennaio è registrata alle 23:00: oggi alle 08:00 non ce n'è un'altra. Da domani alle 08:00."]);
+  });
+
+  it('una dose di oggi portata dopo mezzanotte da una presa in ritardo e di domani, come la sua card', () => {
+    // SENTINEL_QV_PIN_DOVE_CADE -- la 11:00 presa alle 13:00 porta la 23:00 all una. Diceva «Oggi resta alle 01:00».
+    const registro = [
+      rigaDelLog(OGGI, 1, '11:00', { ora_effettiva: `${OGGI}T13:00:00` }),
+      rigaDelLog(OGGI, 2, '23:00', { stato: 'ricalcolata', ora_effettiva: null, ora_ricalcolata: `${DOMANI}T01:00:00`, gap_minuti: 120 }),
+    ];
+    const { ultimo } = dopo(
+      { righe: fisse('11:00', '23:00'), farmaco: { tipo_frequenza: 'intervallo', intervallo_ore: 12 }, quando: '13:30', registro },
+      [{ righe: fisse('10:00', '22:00') }]
+    );
+    expect(foglio(ultimo)).toEqual(["Quella di domani resta alle 01:00: oggi alle 22:00 non ce n'è un'altra. Da domani alle 22:00."]);
   });
 });
 

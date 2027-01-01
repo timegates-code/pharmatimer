@@ -688,7 +688,7 @@ export function createActions({ dispatch, getState, repo, services = defaultNoop
   }
 
   /**
-   * The sheet "Gli orari di oggi" (decision 7 of 2026-12-31): what of today does not
+   * The sheet after a change (decision 7 of 2026-12-31): what, from today on, does not
    * follow the new hours, by farmaco. With nothing to say there is no sheet.
    */
   function mostraAvvisoOrari(cambi) {

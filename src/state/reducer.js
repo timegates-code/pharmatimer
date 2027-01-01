@@ -70,7 +70,7 @@
  *   was not known, for the list of the farmaci (domain/salvataggio.js): each
  *   stays until the person has read how it ended.
  * @property {Array<{farmacoId: number, nome: string, giorno: string, righe: object[]}>|null} avvisoOrari
- *   After a change of hours or of profile, what of today does not follow the new
+ *   After a change of hours or of profile, what from today on does not follow the new
  *   hours (domain/cambioOrario.js), until the person taps "Ho capito".
  */
 

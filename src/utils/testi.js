@@ -930,16 +930,17 @@ export function testoSalvataggioIncerto(r) {
 
 /* ============================================================
  * Cambiare orari o profilo -- cause 7, decision 7 of 2026-12-31, the texts of F1
- * section 5; decision 2 of the same evening for "Attiva".
+ * section 5; decision 2 of the same evening for "Attiva"; the title and the lines of a day
+ * after today, decision 4 and prompt of 2027-01-01.
  * SENTINEL_FO_TESTI_CAMBIO
  * ------------------------------------------------------------
- * The sheet says only what of today does not follow the new hours: what stays, what
- * is not there, and from when the new hour is worth. The caller resolves the days
+ * The sheet says only what, from today on, does not follow the new hours: what stays,
+ * what is not there, and from when the new hour is worth. The caller resolves the days
  * (utils/uiState.js fattiRigaCambio).
  * ============================================================ */
 
-export const ORARI_DI_OGGI_TITOLO = 'Gli orari di oggi';
-export const ORARI_DI_OGGI_CHIUDI = 'Ho capito';
+export const FOGLIO_ORARI_TITOLO = 'Da quando valgono gli orari nuovi';
+export const FOGLIO_ORARI_CHIUDI = 'Ho capito';
 
 export const ATTIVA_AZIONE = 'Attiva';
 export const ATTIVA_IN_CORSO = 'Attivo...';
@@ -954,18 +955,24 @@ const REGISTRATA = Object.freeze({
 
 /**
  * One line of the sheet. TOTAL: null for a line it does not know.
- * @param {{tipo: string, ora: string|null, oggi: boolean, delGiorno: string|null, stato: string|null,
- *          presaAlle: string|null, nuovaOra: string|null, nuovoGiorno: string|null, manca: boolean,
- *          perche: string|null, vicinaOra: string|null, dal: string|null}} f
- *   `nuovoGiorno` only when it is not the day of the dose; `dal` as 'da domani'
+ * @param {{tipo: string, ora: string|null, oggi: boolean, giorno: string, davanti: boolean,
+ *          delGiorno: string|null, stato: string|null, presaAlle: string|null, nuovaOra: string|null,
+ *          nuovoGiorno: string|null, manca: boolean, perche: string|null, vicinaOra: string|null,
+ *          dal: string|null}} f
+ *   `giorno` the day of the line, 'domani'; `nuovoGiorno` only when it is not the day of the
+ *   dose; `dal` as 'da domani'
  */
 export function testoRigaCambio(f) {
   const poi = f.dal ? ` D${f.dal.slice(1)} alle ${f.nuovaOra}.` : '';
   const nessunAltra = `${f.nuovoGiorno ? `${f.nuovoGiorno} ` : ''}alle ${f.nuovaOra} non ce n'\u00e8 un'altra.${poi}`;
   if (f.tipo === 'resta') {
-    if (!f.oggi) return `Quella ${f.delGiorno} resta alle ${f.ora}: ${nessunAltra}`;
+    // SENTINEL_QV_TESTI_DOMANI -- a day after today: at the new hour there is one already, or
+    // it begins another day.
+    if (!f.oggi && !f.manca) return `${maiuscola(f.giorno)} c'\u00e8 ancora quella delle ${f.ora}.`;
+    if (!f.oggi && !(f.davanti && f.dal)) return `Quella ${f.delGiorno} resta alle ${f.ora}: ${nessunAltra}`;
     // With a day when the new hour begins, it is that sentence that says it.
-    return f.manca && !f.dal ? `Oggi resta alle ${f.ora}: ${nessunAltra}` : `Oggi resta alle ${f.ora}.${poi}`;
+    const resta = `${maiuscola(f.giorno)} resta alle ${f.ora}`;
+    return f.manca && !f.dal ? `${resta}: ${nessunAltra}` : `${resta}.${poi}`;
   }
   if (f.tipo === 'registrata') {
     return REGISTRATA[f.stato]
@@ -976,8 +983,8 @@ export function testoRigaCambio(f) {
   if (f.tipo === 'aggiunta') {
     const perche = f.perche === 'passata' ? 'la sua ora \u00e8 gi\u00e0 passata' : `\u00e8 troppo vicina a quella delle ${f.vicinaOra}`;
     return f.dal
-      ? `Quella delle ${f.nuovaOra} comincia ${f.dal.slice(3)}: oggi ${perche}.`
-      : `Quella delle ${f.nuovaOra} oggi non c'\u00e8: ${perche}.`;
+      ? `Quella delle ${f.nuovaOra} comincia ${f.dal.slice(3)}: ${f.giorno} ${perche}.`
+      : `Quella delle ${f.nuovaOra} ${f.giorno} non c'\u00e8: ${perche}.`;
   }
   return null;
 }

@@ -93,6 +93,7 @@ import {
   selectDosiCheAspettano,
   selectDoveTorna,
   selectPostiNelGiorno,
+  NON_DA_PRENDERE,
 } from '../../state/selectors.js';
 import {
   groupEntriesByDayAndMomento,
@@ -318,6 +319,17 @@ export default function OggiView() {
   const pianoAllaSuaOra = state.plan.filter((e) => !chiaviDaRegistrare.has(e.key));
   const groupedDays = groupEntriesByDayAndMomento(pianoAllaSuaOra);
   const posti = selectPostiNelGiorno(state);
+
+  // SENTINEL_FO_CARD_DI_IERI -- choice 3 A of 2026-12-31: with no dose today the cards of
+  // yesterday stay, above the next therapy. One of last evening may still be to take.
+  const giorni = todayEntries.length > 0 ? groupedDays : groupedDays.filter((day) => day.dateStr <= today);
+
+  // SENTINEL_QV_CON_PRESA -- decision 3 of 2027-01-01: with no dose today, the box that
+  // says so is not shown while one of those cards has PRESA. The conditions of DoseCard.
+  const conPresa = (entry) =>
+    !NON_DA_PRENDERE.includes(statiCard.get(entry.key)) && !aspettano.has(entry.key) &&
+    entry.orario_non_risolvibile !== true && entry.ora_prevista != null;
+  const qualcunaDaPrendere = giorni.some((day) => day.groups.some((g) => g.entries.some(conPresa)));
 
   const counters = useMemo(
     () => selectCountersForDay(state, today, now.date),
@@ -800,10 +812,7 @@ export default function OggiView() {
             </div>
           )}
           {fuoriPiano.length > 0 && <EsitiFuoriPiano oggiStr={today} adesso={adessoOrologio} />}
-          {/* SENTINEL_FO_CARD_DI_IERI -- choice 3 A of 2026-12-31: with no dose today the
-              cards of yesterday stay, above the next therapy. One of last evening may
-              still be to take. */}
-          {(todayEntries.length > 0 ? groupedDays : groupedDays.filter((day) => day.dateStr <= today)).map(renderGiorno)}
+          {giorni.map(renderGiorno)}
           {todayEntries.length === 0 && (
             // CP3-bis Sessione 11-quater (par.6.207 Opzione A): quaternario
             // lineare. L2-NEW PianoFuturoEmptyState PRECEDE L2-OLD
@@ -817,7 +826,7 @@ export default function OggiView() {
               <PianoFuturoEmptyState farmaciFuturi={farmaciFuturi} today={today} theme={t} />
             ) : proxData ? (
               <PreviewBlock proxData={proxData} />
-            ) : (
+            ) : qualcunaDaPrendere ? null : (
               <NoDosesEmptyState state={state} today={today} theme={t} />
             )
           )}

@@ -1,5 +1,5 @@
 import { LocalRepository } from "./LocalRepository.js";
-import { ApiRepository } from "./ApiRepository.js";
+import { ApiRepositoryElenchi } from "./ApiRepositoryElenchi.js";
 import { SyncRepository } from "./SyncRepository.js";
 
 // ============================================================
@@ -50,9 +50,11 @@ export function getRepository() {
     // guard. The shared LocalRepository is both the ApiRepository
     // delegate (profili/impostazioni) and the SyncRepository mirror
     // target; `db` is a module singleton so all local ops hit one IDB.
+    // SENTINEL_QV_INDEX_ELENCHI -- ApiRepositoryElenchi, and not ApiRepository: an
+    // answer that does not read is never an empty list (decision 1 of 2027-01-01).
     if (shouldUseApiRepo()) {
       const local = new LocalRepository();
-      const api = new ApiRepository(local);
+      const api = new ApiRepositoryElenchi(local);
       _instance = new SyncRepository(api, local);
     } else {
       _instance = new LocalRepository();

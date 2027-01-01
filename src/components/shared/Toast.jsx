@@ -20,8 +20,8 @@
 //     `left: 50%` it could take only half of it, five lines on a phone
 //     (Roberto, 2026-12-31).
 //   - z-index 70 — sopra tutto: dal 31/12/2026 «modifica salvata» arriva insieme al
-//     foglio «Gli orari di oggi» (z-60), che le lascia il posto in alto. Il drawer si
-//     chiude prima del toast.
+//     foglio degli orari (FoglioOrariDiOggi, z-60), che le lascia il posto in alto. Il
+//     drawer si chiude prima del toast.
 //
 // §6.177: il trigger Mit-C (showToast) è caller-side in
 // FarmaciTab.commitSave; questo componente si limita a reagire allo

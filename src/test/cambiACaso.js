@@ -6,8 +6,9 @@
 // Fixed hours, hours of the profile, specific dates, interval farmaci with the
 // recalculated doses; rows not in order of hour; a start and an end; a date of an earlier
 // list that comes back; prese late, early, skipped, suspended, declared and not
-// registered. The seed is fixed: a run that fails is found again. One suite for each kind
-// (domain/cambioOrario.caso.*.test.js), so that they run side by side.
+// registered. The day after the doses of the night are registered too, and comes one more
+// change, for the sheet. The seed is fixed: a run that fails is found again. One suite for
+// each kind (domain/cambioOrario.caso.*.test.js), so that they run side by side.
 //
 // What must hold is worked out here, from the doses on screen before and after and from
 // the hours written, never from the rule under test.
@@ -63,12 +64,13 @@ function righeACaso(tipo, scegli) {
 
 const campiDi = (tipo, righe) => (tipo === 'intervallo' ? { tipo_frequenza: 'intervallo', intervallo_ore: 24 / righe.length } : {});
 
-/** The registrations of yesterday and today, and a few before their time. */
+/** The registrations of yesterday and today, and a few before their time; who has one keeps it. */
 function registra(w, tipo, scegli) {
   const { stato } = w;
   const piano = w.piano();
   let prossima = true;
   piano.forEach((e, i) => {
+    if (CHIUSE.includes(e.stato) || stato.esiti[e.key]) return;
     const t = istanteDose(e);
     const scritta = (extra) => stato.log.push(rigaDelLog(e.dateStr, e.orario.dose_numero, e.ora_prevista, extra));
     const presa = (ms) => scritta({ ora_effettiva: parete(Math.min(ms, stato.ms)) });
@@ -81,7 +83,7 @@ function registra(w, tipo, scegli) {
         stato.esiti[e.key] = {
           chiave: e.key, farmaco_id: 1, data: e.dateStr, dose_numero: e.orario.dose_numero, esito: 'da_verificare', causa: 'mini',
           op: 'presa', presa: true, ora_tocco: parete(Math.min(t + 10 * MIN, stato.ms)), inviata_ms: 1, bersaglio: { stato: 'presa' },
-          ora_prevista: e.ora_prevista, ora_ricalcolata: null, gap_minuti: 0, recupero_minuti: 0,
+          ora_prevista: e.ora_prevista, ora_ricalcolata: e.ora_ricalcolata ?? null, gap_minuti: 0, recupero_minuti: 0,
         };
       }
       return;
@@ -236,21 +238,59 @@ function ripropostaOPersa({ pianoPrima, prima, dopo, spostate, orePrima, ferma, 
   return null;
 }
 
-/**
- * Every dose written for today and still to come is there at its hour, or has its line in
- * the sheet (the consultancy, 2026-12-31 23:29). The specific dates on the days after too:
- * for them there is no next time.
- */
-function inSilenzio({ farmaco, righe, profilo, ms }, pianoDopo, foglio, giorni) {
-  const muta = dosiNaturali({ farmaco, orari: righe, profilo }, OGGI, giorni).find(({ giorno, ora }) => (
-    wallToInstant(giorno, ora).getTime() > ms
-    && !pianoDopo.some((e) => e.dateStr === giorno && e.ora_prevista === ora && !e.tolta)
-    && !foglio.some((r) => r.nuova?.giorno === giorno && r.nuova.ora === ora)
-  ));
-  return muta ? `la ${muta.ora} del ${muta.giorno} non c e, e il foglio tace` : null;
-}
-
 const quandoE = (e) => `${e.dateStr} ${e.ora_prevista}`;
+/** Where its card is: a late presa may have moved it, to the day after too. */
+const dove = (quando, ricalcolata) => (ricalcolata ? ricalcolata.slice(0, 16).replace('T', ' ') : quando);
+const quandoDice = ({ giorno, ora }) => `${giorno} ${ora}`;
+const istante = (quando) => wallToInstant(quando.slice(0, 10), quando.slice(11)).getTime();
+
+/**
+ * The sheet says every dose that from today on does not follow the new hours, and every line
+ * is true (2027-01-01; only for today until then). Whatever the kind, on all the days looked
+ * at:
+ *   a. a dose written and still to come is there at its hour, or has its line;
+ *   b. a dose to take at an hour that is not written for its day has its line, but for the
+ *      ones a late presa has moved;
+ *   c. the dose of a line is where the line says, and in the log when it says registered; the
+ *      one it says is not there is not; and "Da ..." is the first day, after the one of the
+ *      line, with a dose at that hour.
+ */
+function foglioStorto({ tipo, oggi, stato: { farmaco, righe, profilo, ms, esiti, log }, pianoDopo, foglio }) {
+  const scritte = dosiNaturali({ farmaco, orari: righe, profilo }, addDays(oggi, -1), GIORNI).map(quandoDice);
+  const ci = new Set(pianoDopo.filter((e) => !e.tolta).map(quandoE));
+  const giorni = [...new Set(pianoDopo.map((e) => e.dateStr))].sort();
+  const daPrendere = (e) => !CHIUSE.includes(e.stato) && !esiti[e.key];
+
+  const muta = scritte.find((q) => istante(q) > ms && !ci.has(q) && !foglio.some((r) => r.nuova && quandoDice(r.nuova) === q));
+  if (muta) return `la ${muta} non c e, e il foglio tace`;
+
+  const rimasta = pianoDopo.find((e) => (
+    e.dateStr >= oggi && e.stato === 'prevista' && daPrendere(e) && !e.tolta && !scritte.includes(quandoE(e))
+    && !foglio.some((r) => r.dose && quandoDice(r.dose) === quandoE(e))
+  ));
+  if (rimasta) return `la ${quandoE(rimasta)} non segue gli orari, e il foglio tace`;
+
+  // A registered one may be out of the plan, past an end that an earlier change had set.
+  const registrate = [...log.filter((l) => CHIUSE.includes(l.stato)), ...Object.values(esiti).map((x) => ({ ...x, stato: 'da_chiarire' }))]
+    .map((l) => `${dove(`${l.data} ${l.ora_prevista.slice(0, 5)}`, l.ora_ricalcolata)} ${l.stato}`);
+  const aperte = pianoDopo.filter(daPrendere).map((e) => dove(quandoE(e), e.ora_ricalcolata));
+  for (const r of foglio) {
+    const falsa = (che) => `${che}: ${JSON.stringify(r)}`;
+    const ciSta = r.tipo === 'registrata' ? () => registrate.includes(`${quandoDice(r.dose)} ${r.stato}`) : () => aperte.includes(quandoDice(r.dose));
+    if (r.dose && !ciSta()) return falsa('la dose non e li');
+    if (!r.nuova) continue;
+    const nuova = quandoDice(r.nuova);
+    const manca = scritte.includes(nuova) && !ci.has(nuova);
+    const deveVenire = istante(nuova) > ms;
+    if (r.tipo === 'aggiunta' ? !manca || (r.perche === 'passata') === deveVenire : r.manca !== (manca && deveVenire)) {
+      return falsa('non e vero che manca, o che c e');
+    }
+    const suo = r.manca ? r.nuova.giorno : r.dose.giorno;
+    const dal = tipo === 'date' ? null : giorni.find((g) => g > suo && ci.has(`${g} ${r.nuova.ora}`)) ?? null;
+    if (r.dal !== dal) return falsa(`«Da ...» e ${dal}`);
+  }
+  return null;
+}
 
 /**
  * A dose whose own day and hour are in the new list is that one, at its hour and in its
@@ -324,8 +364,8 @@ function corsa(tipo, seme) {
     const vicine = sottoLaMeta(prima, dopo, istantiScritti(w.stato), tipo === 'date' ? OGGI : '9999');
     if (vicine) return rotta(vicine);
 
-    const muta = uguale ? null : inSilenzio(w.stato, pianoDopo, foglio, tipo === 'date' ? GIORNI - 1 : 1);
-    if (muta) return rotta(muta);
+    const storto = uguale ? null : foglioStorto({ tipo, oggi: OGGI, stato: w.stato, pianoDopo, foglio });
+    if (storto) return rotta(storto);
     const mossa = tipo !== 'date' ? null : ancheUnAltra(w.stato.righe, foglio) ?? dataMossa({
       pianoPrima, pianoDopo, tenute, righePrima, righeDopo: w.stato.righe, fine: farmaco.data_fine,
     });
@@ -368,7 +408,16 @@ function corsa(tipo, seme) {
     w.stato.ms = Math.min(ms + scegli(5) * 45 * MIN, al(OGGI, '23:55'));
     if (domani !== giorni(pianoDopo)) return rotta(`a mezzanotte il piano cambia: ${domani}`);
   }
-  return null;
+
+  // The day after one more change, for the sheet: what is kept is of the days before by then.
+  w.stato.ms = al(DOMANI, '00:00') + scegli(288) * 5 * MIN;
+  registra(w, tipo, scegli);
+  strada.push(`il giorno dopo, alle ${parete(w.stato.ms).slice(11, 16)}: ${elenco(w.piano(GIORNI))}`);
+  const { cambio } = cambioACaso(tipo, w.stato, scegli, diPrima);
+  const { uguale, righe: foglio } = w.cambia(cambio);
+  const pianoDopo = w.piano(GIORNI);
+  const storto = uguale ? null : foglioStorto({ tipo, oggi: DOMANI, stato: w.stato, pianoDopo, foglio });
+  return storto && [...strada, elenco(pianoDopo), storto];
 }
 
 /** The first runs that break something, at most three, among the first `quante` of a kind. */

@@ -1,8 +1,9 @@
 // ============================================================
-// FoglioOrariDiOggi -- the sheet after a change of hours, or of profile (decision 7
-// of 2026-12-31, F1 section 5). SENTINEL_FO_FOGLIO_ORARI
+// FoglioOrariDiOggi -- the sheet "Da quando valgono gli orari nuovi", after a change of
+// hours, or of profile (decision 7 of 2026-12-31, F1 section 5; its title, decision 4 of
+// 2027-01-01). SENTINEL_FO_FOGLIO_ORARI
 // ============================================================
-// It says, farmaco by farmaco, only what of today does not follow the new hours
+// It says, farmaco by farmaco, only what from today on does not follow the new hours
 // (domain/cambioOrario.js); when there is nothing to say it is not there. Mounted once
 // in App.jsx, like the toast: a farmaco and a profile are saved from two tabs, and the
 // sheet stays whatever the person opens.
@@ -16,7 +17,7 @@ import { useAppContext } from '../../state/AppContext.jsx';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useModalA11y } from '../../hooks/useModalA11y.js';
 import { fattiRigaCambio } from '../../utils/uiState.js';
-import { ORARI_DI_OGGI_CHIUDI, ORARI_DI_OGGI_TITOLO, testoRigaCambio } from '../../utils/testi.js';
+import { FOGLIO_ORARI_CHIUDI, FOGLIO_ORARI_TITOLO, testoRigaCambio } from '../../utils/testi.js';
 
 export default function FoglioOrariDiOggi() {
   const { state } = useAppContext();
@@ -46,7 +47,7 @@ function Foglio({ avviso }) {
         }}
       >
         <h2 id={titoloId} className="font-bold mb-3" style={{ fontSize: 20, flexShrink: 0 }}>
-          {ORARI_DI_OGGI_TITOLO}
+          {FOGLIO_ORARI_TITOLO}
         </h2>
         <div data-testid="foglio-orari-elenco" tabIndex={0} style={{ overflowY: 'auto', minHeight: 0 }}>
           {avviso.map(({ farmacoId, nome, giorno, righe }) => (
@@ -67,7 +68,7 @@ function Foglio({ avviso }) {
           className="w-full rounded-xl font-semibold mt-3"
           style={{ minHeight: 56, fontSize: 16, flexShrink: 0, background: t.blue, color: '#fff' }}
         >
-          {ORARI_DI_OGGI_CHIUDI}
+          {FOGLIO_ORARI_CHIUDI}
         </button>
       </div>
     </div>

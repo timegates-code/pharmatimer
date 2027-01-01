@@ -99,7 +99,8 @@ function classifica(state, risolto, entries) {
   }));
 }
 
-const NON_DA_PRENDERE = Object.freeze(['presa', 'saltata', 'sospesa', 'bloccata', 'da_registrare']);
+/** The states of a card (utils/uiState.js statoCard) of a dose that is not to take. */
+export const NON_DA_PRENDERE = Object.freeze(['presa', 'saltata', 'sospesa', 'bloccata', 'da_registrare']);
 
 /**
  * Today's date as 'YYYY-MM-DD' (local TZ). Independent of
@@ -468,7 +469,10 @@ export function selectDateMancanti(state, { id, farmaco, orari, tenute = [] }, n
     prima.orari.map(o => `${o.data_specifica} ${minutesToTime(Number(o.offset_minuti))}`).filter(d => !lasciate.has(d))
   );
   return righe
-    .filter(r => r.nuova !== null && r.nuova.giorno >= oggi && !cera.has(`${r.nuova.giorno} ${r.nuova.ora}`))
+    // SENTINEL_QV_SCHEDA_COM_ERA -- since 2027-01-01 the sheet has a line also for a dose of a
+    // day after that stays at its old hour with nothing missing. The form says what it said.
+    .filter(r => r.nuova !== null && (r.manca || r.dose.giorno === oggi))
+    .filter(r => r.nuova.giorno >= oggi && !cera.has(`${r.nuova.giorno} ${r.nuova.ora}`))
     .map(r => ({
       ...r.nuova,
       perche: r.perche ?? (r.manca ? 'stessa' : 'passata'),
